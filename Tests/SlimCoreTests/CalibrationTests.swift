@@ -77,4 +77,28 @@ import Testing
             print("CAL \(m.padding(toLength: 28, withPad: " ", startingAt: 0)) \(ByteFormat.string(size(u)).padding(toLength: 8, withPad: " ", startingAt: 0)) real \(real.padding(toLength: 12, withPad: " ", startingAt: 0)) needed at 220 ppi \(n)")
         }
     }
+
+    /// SLIM_TRY_FILE=<deck or pdf> SLIM_TRY_OUT=<folder> [SLIM_TRY_LEVEL=balanced]: run the real handler and print what it did.
+    @Test func tryARealFile() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_TRY_FILE"], let outDir = ProcessInfo.processInfo.environment["SLIM_TRY_OUT"] else { return }
+        let level = Level(rawValue: ProcessInfo.processInfo.environment["SLIM_TRY_LEVEL"] ?? "balanced") ?? .balanced
+        let input = URL(fileURLWithPath: path)
+        let work = TempDir("try")
+        try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+        let output = URL(fileURLWithPath: outDir).appendingPathComponent(input.deletingPathExtension().lastPathComponent + "-\(level.rawValue)." + input.pathExtension)
+        try? FileManager.default.removeItem(at: output)
+        let context = HandlerContext(level: level, tools: try Tools.locate(), workFolder: work.url)
+        let t0 = Date()
+        let report: Report
+        switch FileKind.detect(input) {
+        case .pptx: report = try PPTXHandler.shrink(input: input, output: output, context: context)
+        default: print("CAL no handler yet for \(input.pathExtension)"); return
+        }
+        let old = size(input), new = size(output)
+        print("CAL \(input.lastPathComponent) at \(level.rawValue): \(ByteFormat.string(old)) -> \(ByteFormat.string(new)) \(ByteFormat.percentSaved(old: old, new: new)) in \(Int(Date().timeIntervalSince(t0))) s")
+        for line in report.plainSummary() { print("CAL   " + line) }
+        for item in report.items.sorted(by: { $0.oldBytes > $1.oldBytes }).prefix(14) {
+            print("CAL   \(item.name.padding(toLength: 22, withPad: " ", startingAt: 0)) \(ByteFormat.string(item.oldBytes).padding(toLength: 8, withPad: " ", startingAt: 0)) -> \(ByteFormat.string(item.newBytes).padding(toLength: 8, withPad: " ", startingAt: 0)) \(item.action)")
+        }
+    }
 }

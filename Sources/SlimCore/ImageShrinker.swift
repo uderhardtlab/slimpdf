@@ -23,6 +23,14 @@ public enum ImageShrinker {
                       height: min(source.height, (source.height * scale).rounded(.up)))
     }
 
+    /// Pixel size of a picture file, read from its header only.
+    public static func pixelSize(of url: URL) -> CGSize? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 else { return nil }
+        return CGSize(width: w, height: h)
+    }
+
     /// False when an alpha channel exists but every pixel is opaque.
     public static func hasRealAlpha(_ image: CGImage) -> Bool {
         switch image.alphaInfo {

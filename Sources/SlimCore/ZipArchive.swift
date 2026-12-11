@@ -158,42 +158,58 @@ public enum ZipArchive {
             }
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-            let local = try read(handle, at: r.localOffset, count: 30)
-            guard le32(local, 0) == 0x04034b50 else { throw SlimError.damaged }
-            let dataStart = r.localOffset + 30 + UInt64(le16(local, 26)) + UInt64(le16(local, 28))
-            guard dataStart <= fileSize, r.compressedSize <= fileSize - dataStart else { throw SlimError.damaged }
-
             guard fm.createFile(atPath: dest.path, contents: nil), let out = try? FileHandle(forWritingTo: dest) else {
                 throw SlimError.cannotWrite(folder: folder)
             }
             defer { try? out.close() }
-            try handle.seek(toOffset: dataStart)
-            var crc: UInt = 0
-            var written: UInt64 = 0
-            var remaining = r.compressedSize
-            if r.method == 0 {
-                while remaining > 0 {
-                    let piece = try readPiece(handle, min(UInt64(chunk), remaining))
-                    remaining -= UInt64(piece.count)
-                    crc = update(crc, piece); written += UInt64(piece.count)
-                    try out.write(contentsOf: piece)
-                }
-            } else {
-                let inflater = try Zlib(inflate: true)
-                var finished = false
-                while remaining > 0, !finished {
-                    let piece = try readPiece(handle, min(UInt64(chunk), remaining))
-                    remaining -= UInt64(piece.count)
-                    finished = try inflater.run(piece, finish: remaining == 0) { produced in
-                        crc = update(crc, produced); written += UInt64(produced.count)
-                        try out.write(contentsOf: produced)
-                    }
-                }
-                inflater.end()
-                guard finished else { throw SlimError.damaged }
-            }
-            guard UInt32(truncatingIfNeeded: crc) == r.crc, written == r.size else { throw SlimError.damaged }
+            try stream(handle, r, fileSize: fileSize) { try out.write(contentsOf: $0) }
         }
+    }
+
+    /// Reads every entry and checks its checksum, like `unzip -t`. Throws `SlimError.damaged` on the first problem.
+    public static func verify(_ url: URL, isCancelled: @Sendable () -> Bool = { false }) throws {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { throw SlimError.damaged }
+        defer { try? handle.close() }
+        let all = try records(handle)
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        for r in all where !r.name.hasSuffix("/") {
+            if isCancelled() { throw SlimError.cancelled }
+            try stream(handle, r, fileSize: fileSize) { _ in }
+        }
+    }
+
+    /// Hands the uncompressed bytes of one entry to `sink`, then checks size and checksum.
+    private static func stream(_ handle: FileHandle, _ r: Record, fileSize: UInt64, sink: (Data) throws -> Void) throws {
+        let local = try read(handle, at: r.localOffset, count: 30)
+        guard le32(local, 0) == 0x04034b50 else { throw SlimError.damaged }
+        let dataStart = r.localOffset + 30 + UInt64(le16(local, 26)) + UInt64(le16(local, 28))
+        guard dataStart <= fileSize, r.compressedSize <= fileSize - dataStart else { throw SlimError.damaged }
+        try handle.seek(toOffset: dataStart)
+        var crc: UInt = 0
+        var written: UInt64 = 0
+        var remaining = r.compressedSize
+        if r.method == 0 {
+            while remaining > 0 {
+                let piece = try readPiece(handle, min(UInt64(chunk), remaining))
+                remaining -= UInt64(piece.count)
+                crc = update(crc, piece); written += UInt64(piece.count)
+                try sink(piece)
+            }
+        } else {
+            let inflater = try Zlib(inflate: true)
+            var finished = false
+            while remaining > 0, !finished {
+                let piece = try readPiece(handle, min(UInt64(chunk), remaining))
+                remaining -= UInt64(piece.count)
+                finished = try inflater.run(piece, finish: remaining == 0) { produced in
+                    crc = update(crc, produced); written += UInt64(produced.count)
+                    try sink(produced)
+                }
+            }
+            inflater.end()
+            guard finished else { throw SlimError.damaged }
+        }
+        guard UInt32(truncatingIfNeeded: crc) == r.crc, written == r.size else { throw SlimError.damaged }
     }
 
     // MARK: Writing

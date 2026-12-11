@@ -162,6 +162,15 @@ import Testing
         #expect(throws: SlimError.damaged) { try ZipArchive.extract(bad, to: t.sub("b")) }
     }
 
+    @Test func testVerifyPassesGoodAndFailsBad() throws {
+        #expect(throws: Never.self) { try ZipArchive.verify(mixedZip()) }
+        let bad = t.file("bad.zip", tinyZip(name: "a.txt", data: Array("payload".utf8), crc: 12345))
+        #expect(throws: SlimError.damaged) { try ZipArchive.verify(bad) }
+        var bytes = [UInt8](try Data(contentsOf: mixedZip()))
+        bytes[40] ^= 0xFF                      // inside the first entry's compressed data
+        #expect(throws: SlimError.damaged) { try ZipArchive.verify(t.file("flipped.zip", bytes)) }
+    }
+
     @Test func testNamesThatEscapeTheFolderAreRefused() {
         for name in ["../evil.txt", "/abs/evil.txt", "a/../../evil.txt"] {
             let zip = t.file("slip-\(abs(name.hashValue)).zip", tinyZip(name: name, data: [1, 2, 3]))
