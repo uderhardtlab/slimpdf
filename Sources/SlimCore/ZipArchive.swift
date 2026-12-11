@@ -14,9 +14,14 @@ public struct ZipEntry: Sendable, Equatable {
     /// The "version made by" number the writing program put in. Keynote writes 62. Kept so an unchanged
     /// Keynote file comes back byte for byte.
     public var madeBy: UInt16
+    /// File attributes as the writing system recorded them (Unix permissions when the zip came from a Unix tool).
+    /// They belong with `madeBy`: one without the other makes unzip create unreadable files.
+    public var externalAttributes: UInt32
 
-    public init(name: String, stored: Bool, size: Int64, dosTime: UInt16 = 0, dosDate: UInt16 = 0x21, madeBy: UInt16 = 20) {
-        self.name = name; self.stored = stored; self.size = size; self.dosTime = dosTime; self.dosDate = dosDate; self.madeBy = madeBy
+    public init(name: String, stored: Bool, size: Int64, dosTime: UInt16 = 0, dosDate: UInt16 = 0x21, madeBy: UInt16 = 20,
+                externalAttributes: UInt32 = 0) {
+        self.name = name; self.stored = stored; self.size = size; self.dosTime = dosTime; self.dosDate = dosDate
+        self.madeBy = madeBy; self.externalAttributes = externalAttributes
     }
 }
 
@@ -36,6 +41,7 @@ public enum ZipArchive {
         var localOffset: UInt64
         var extraLength: Int
         var madeBy: UInt16
+        var externalAttributes: UInt32
     }
 
     private static let chunk = 1 << 20
@@ -45,7 +51,8 @@ public enum ZipArchive {
     /// Entries in the order of the zip's table of contents.
     public static func list(_ url: URL) throws -> [ZipEntry] {
         try records(url).map {
-            ZipEntry(name: $0.name, stored: $0.method == 0, size: Int64(clamping: $0.size), dosTime: $0.time, dosDate: $0.date, madeBy: $0.madeBy)
+            ZipEntry(name: $0.name, stored: $0.method == 0, size: Int64(clamping: $0.size), dosTime: $0.time, dosDate: $0.date, madeBy: $0.madeBy,
+                     externalAttributes: $0.externalAttributes)
         }
     }
 
@@ -124,7 +131,7 @@ public enum ZipArchive {
             }
             out.append(Record(name: name, flags: flags, method: method, time: le16(dir, p + 12), date: le16(dir, p + 14),
                               crc: le32(dir, p + 16), compressedSize: compressed, size: size, localOffset: offset, extraLength: extraLength,
-                              madeBy: le16(dir, p + 4)))
+                              madeBy: le16(dir, p + 4), externalAttributes: le32(dir, p + 38)))
             p += 46 + nameLength + extraLength + commentLength
         }
         return out
@@ -300,7 +307,7 @@ public enum ZipArchive {
             dir.le16(w.entry.dosTime); dir.le16(w.entry.dosDate); dir.le32(w.crc)
             dir.le32(w.big ? 0xFFFF_FFFF : UInt32(w.compressed)); dir.le32(w.big ? 0xFFFF_FFFF : UInt32(w.size))
             dir.le16(UInt16(w.name.count)); dir.le16(extra.data.isEmpty ? 0 : UInt16(extra.data.count + 4))
-            dir.le16(0); dir.le16(0); dir.le16(0); dir.le32(0)
+            dir.le16(0); dir.le16(0); dir.le16(0); dir.le32(w.entry.externalAttributes)
             dir.le32(bigOffset ? 0xFFFF_FFFF : UInt32(w.offset))
             dir.raw(w.name)
             if !extra.data.isEmpty { dir.le16(0x0001); dir.le16(UInt16(extra.data.count)); dir.raw([UInt8](extra.data)) }
