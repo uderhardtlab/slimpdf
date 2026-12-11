@@ -140,3 +140,12 @@ ImageIO writes 4:2:0 chroma at every quality below 1.0. The undocumented propert
 `kCGImageDestinationChromaSubSamplingX` / `Y` set to 1 give 4:4:4 (checked by reading the
 file's SOF header). Slim tries 4:2:0 first and 4:4:4 next at each quality step, and a unit
 test pins that the key still works.
+
+## Zip fidelity
+
+Slim reads and writes the zip container itself (`ZipArchive.swift`, zlib for deflate), so entry
+order, stored or deflated, dates and "made by" are mirrored and no extra fields are added.
+Unpacking and repacking the 924 MB test deck takes under 2 seconds and passes `unzip -t`.
+The repacked file is 120 bytes shorter than Keynote's: Keynote puts a 20-byte extra field in the
+local header of its last six entries (metadata and previews) that the table of contents does not
+mention. The S1 rebuilds had none of them and Keynote opened, exported and saved those files.

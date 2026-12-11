@@ -45,4 +45,21 @@ import Testing
             }
         }
     }
+
+    /// SLIM_ZIP_ROUNDTRIP=<file>: unpack and repack a real file, then say whether the bytes are the same.
+    @Test func zipRoundTripOfARealFile() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_ZIP_ROUNDTRIP"] else { return }
+        let t = TempDir("roundtrip"), src = URL(fileURLWithPath: path)
+        var t0 = Date()
+        let entries = try ZipArchive.list(src)
+        try ZipArchive.extract(src, to: t.sub("x"))
+        print("CAL \(entries.count) entries, extract \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
+        t0 = Date()
+        let again = t.url.appendingPathComponent("again." + src.pathExtension)
+        try ZipArchive.create(from: t.url.appendingPathComponent("x"), entries: entries, to: again)
+        print("CAL create \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, sizes \(size(src)) -> \(size(again))")
+        let same = try ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/cmp"), ["-s", src.path, again.path]).status == 0
+        let ok = try ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-tqq", again.path]).status == 0
+        print("CAL byte-identical: \(same); unzip test ok: \(ok)")
+    }
 }
