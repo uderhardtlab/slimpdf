@@ -1,0 +1,2 @@
+import SlimCore
+print("slim")

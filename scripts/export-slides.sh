@@ -19,7 +19,10 @@ on run argv
       repeat 1200 times
         repeat with doc in documents
           try
-            if (POSIX path of ((file of doc) as alias)) is deckPath then set d to contents of doc
+            set docPath to POSIX path of ((file of doc) as alias)
+            -- a folder-style deck is reported with a trailing slash
+            if docPath ends with "/" then set docPath to text 1 thru -2 of docPath
+            if docPath is deckPath then set d to contents of doc
           end try
         end repeat
         if d is not missing value then exit repeat
