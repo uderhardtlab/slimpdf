@@ -13,8 +13,11 @@ public enum OutputNaming {
         let stem = input.deletingPathExtension().lastPathComponent
         var n = 1
         while true {
-            let name = n == 1 ? "\(stem)-small" : "\(stem)-small \(n)"
-            let candidate = dir.appendingPathComponent(ext.isEmpty ? name : "\(name).\(ext)")
+            let tail = (n == 1 ? "-small" : "-small \(n)") + (ext.isEmpty ? "" : ".\(ext)")
+            // A file name may be 255 bytes long. A very long name loses its end, never the "-small".
+            var head = stem
+            while !head.isEmpty, (head + tail).utf8.count > 255 { head.removeLast() }
+            let candidate = dir.appendingPathComponent(head + tail)
             if !fm.fileExists(atPath: candidate.path) { return candidate }
             n += 1
         }
