@@ -1,0 +1,48 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import SlimCore
+
+/// Not a pass/fail test. Prints what the shrinker does to real pictures.
+/// Run with SLIM_CALIBRATE_DIR=<folder> SLIM_CALIBRATE_EDGE=<pixels> swift test -c release --filter Calibration
+@Suite struct CalibrationTests {
+    @Test func printOutcomeForRealPictures() throws {
+        guard let dir = ProcessInfo.processInfo.environment["SLIM_CALIBRATE_DIR"] else { return }
+        let edge = Double(ProcessInfo.processInfo.environment["SLIM_CALIBRATE_EDGE"] ?? "2880") ?? 2880
+        let format: TargetFormat = ProcessInfo.processInfo.environment["SLIM_CALIBRATE_JPEG"] == "1" ? .jpegIfPhotoLike : .sameAsSource
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)
+            .filter { [.jpeg, .png, .tiff].contains(MediaSniffer.type(of: $0)) }
+            .sorted { size($0) > size($1) }.prefix(Int(ProcessInfo.processInfo.environment["SLIM_CALIBRATE_N"] ?? "14") ?? 14)
+        for f in files {
+            guard let img = ImageCodec.decode(try Data(contentsOf: f)) else { continue }
+            let long = Double(max(img.width, img.height)), scale = min(1, edge / long)
+            let needed = CGSize(width: Double(img.width) * scale, height: Double(img.height) * scale)
+            var line = "\(f.lastPathComponent.prefix(34).padding(toLength: 34, withPad: " ", startingAt: 0)) \(MediaSniffer.type(of: f)) \(img.width)x\(img.height) \(img.bitsPerComponent)bit \(ByteFormat.string(size(f)))"
+            for level in Level.allCases {
+                let t0 = Date()
+                let out = ImageShrinker.shrink(f, needed: needed, format: format, level: level)
+                let dt = String(format: "%.1fs", Date().timeIntervalSince(t0))
+                if let out, let back = ImageCodec.decode(out.data) {
+                    let ref = ImageShrinker.render(img, size: CGSize(width: back.width, height: back.height), keepAlpha: false)!
+                    let s = QualityGuard.compare(ref, back)
+                    line += " | \(level.rawValue.prefix(3)) \(out.type) \(back.width)px \(ByteFormat.string(Int64(out.data.count))) \(String(format: "%.3f/%.3f", s.mean, s.worst)) \(dt)"
+                } else { line += " | \(level.rawValue.prefix(3)) kept \(dt)" }
+            }
+            print("CAL " + line)
+        }
+    }
+
+    @Test func printEveryJPEGTry() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_CALIBRATE_FILE"] else { return }
+        let img = try #require(ImageCodec.decode(try Data(contentsOf: URL(fileURLWithPath: path))))
+        let ref = try #require(ImageShrinker.render(img, size: CGSize(width: img.width, height: img.height), keepAlpha: false))
+        print("CAL source \(img.width)x\(img.height) space \(String(describing: img.colorSpace?.name)) model \(String(describing: img.colorSpace?.model.rawValue))")
+        for q in [0.72, 0.82, 0.87, 0.92, 0.95, 1.0] {
+            for full in [false, true] {
+                guard let d = ImageCodec.jpeg(ref, quality: q, fullChroma: full), let back = ImageCodec.decode(d) else { print("CAL q\(q) encode failed"); continue }
+                let s = QualityGuard.compare(ref, back)
+                print("CAL q\(q) full=\(full) \(ByteFormat.string(Int64(d.count))) mean \(String(format: "%.4f", s.mean)) worst \(String(format: "%.4f", s.worst))")
+            }
+        }
+    }
+}
