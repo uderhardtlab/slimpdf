@@ -93,6 +93,12 @@ import Testing
         switch FileKind.detect(input) {
         case .pptx: report = try PPTXHandler.shrink(input: input, output: output, context: context)
         case .keynote: report = try KeynoteHandler.shrink(input: input, output: output, context: context)
+        case .pdf:
+            report = try PDFHandler.shrink(input: input, output: output, context: context)
+            if !report.alreadySmall {
+                let s = try PDFCompare.compare(input, output)
+                print("CAL pages: mean \(String(format: "%.4f", s.mean)) worst \(String(format: "%.4f", s.worst)), text same: \(PDFs.text(input) == PDFs.text(output))")
+            }
         default: print("CAL no handler yet for \(input.pathExtension)"); return
         }
         let old = treeSize(input), new = treeSize(output)
@@ -122,6 +128,30 @@ import Testing
             guard run.status == 0 else { print("CAL   crf \(crf): encoder failed: \(run.stderr.suffix(300))"); continue }
             let s = try MovieShrinker.score(encoded: out, source: url, size: size, tools: tools, isRGB: p.isRGB, isCancelled: { false })
             print("CAL   crf \(crf): \(ByteFormat.string(self.size(url))) -> \(ByteFormat.string(self.size(out))), score mean \(String(format: "%.4f", s.mean)) p5 \(String(format: "%.4f", s.p5)), passes \(MovieShrinker.passes(s, level))")
+        }
+    }
+
+    /// SLIM_MAKE_FIXTURES=<folder>: write the PDF test fixtures there, to poke at them by hand.
+    @Test func writeFixtures() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_MAKE_FIXTURES"] else { return }
+        let dir = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = PDFs.pictureHeavy(dir.appendingPathComponent("heavy.pdf"))
+        let chart = Pictures.make(2400, 1800) { x, y in
+            if x < 1200 && y < 900 { return (30, 60, 200, 255) }
+            return (x / 300 + y / 300) % 2 == 0 ? (255, 255, 255, 255) : (220, 40, 40, 255)
+        }
+        PDFs.make(dir.appendingPathComponent("flat.pdf"), [PDFs.Page(text: "Chart", pictures: [PDFs.Placement(image: chart, rect: CGRect(x: 40, y: 100, width: 144, height: 108))])])
+    }
+
+    /// SLIM_PDF_INVENTORY=<file>: list the pictures a PDF shows.
+    @Test func listPicturesOfAPDF() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_PDF_INVENTORY"] else { return }
+        let work = TempDir("inv")
+        let all = try PDFHandler.inventory(URL(fileURLWithPath: path), tools: try Tools.locate(), workFolder: work.url)
+        print("CAL \(all.count) pictures, \(ByteFormat.string(Int64(all.reduce(0) { $0 + $1.bytes }))) in all; skipped: \(Dictionary(grouping: all.compactMap(\.skip), by: { $0 }).mapValues(\.count))")
+        for p in all.sorted(by: { $0.bytes > $1.bytes }).prefix(25) {
+            print("CAL   obj \(p.obj) \(p.w)x\(p.h) \(p.ppi) ppi \(p.filter) comps \(p.comps) \(ByteFormat.string(Int64(p.bytes))) skip \(p.skip ?? "-")")
         }
     }
 

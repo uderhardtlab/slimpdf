@@ -34,7 +34,9 @@ public struct ItemReport: Sendable, Equatable {
 
 public struct Report: Sendable, Equatable {
     public var items: [ItemReport]
-    public init(items: [ItemReport] = []) { self.items = items }
+    /// True when the file was recognised as one Slim already made, so nothing was written.
+    public var alreadySmall: Bool
+    public init(items: [ItemReport] = [], alreadySmall: Bool = false) { self.items = items; self.alreadySmall = alreadySmall }
 
     public func saved(_ kind: ItemKind) -> Int64 {
         items.filter { $0.kind == kind && $0.action == .shrunk }.reduce(0) { $0 + ($1.oldBytes - $1.newBytes) }
