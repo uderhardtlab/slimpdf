@@ -109,8 +109,8 @@ One window.
 - Each finished row shows old size, new size and percent saved. Clicking a row
   shows a short plain-language report: how many pictures and movies were made
   smaller, how much each group saved, and what was left alone and why.
-- "Already small": if the whole file would shrink by less than 5 percent, no
-  copy is written and the row says so.
+- "Already small": if the whole file would shrink by less than 5 percent, or by
+  less than 100 KB, no copy is written and the row says so.
 - Stop cancels the current file and leaves no half-written copy behind.
 - Errors are one plain sentence per file (for example "This PDF is locked with a
   password"). The original is untouched in every error case.
@@ -154,23 +154,33 @@ A .pptx is a zip of XML files plus `ppt/media/`.
 - Movies: re-encode to H.264 in .mp4 with AAC sound, so the deck still plays on
   Windows PowerPoint. Old formats (AVI, WMV, MPG, MOV) also become .mp4, and the
   references are updated. Poster pictures and trim settings stay as they are.
+- Movies are also scaled to the frame they play in on the slide, at the level's
+  pixels per inch, but never below 640 pixels on the long side and never up.
+  A movie set to play full screen counts as the whole slide. (Added while
+  building: at full size the four H.264 clips of the first real deck could not
+  be made smaller at all. See section 15.)
 
 ### 8.2 Keynote (.key)
 
 Apple does not document this format, so version 1 is deliberately careful.
 
 - Rule for version 1: every file inside keeps its exact name and its file type.
-  Only the bytes of media files in `Data/` change. Nothing in `Index/` is edited
-  unless the feasibility test in section 12 (S1) shows a checksum must be patched.
+  Only the bytes of media files in `Data/` change. In `Index/` only one thing is
+  edited: the checksum that `Index/Metadata.iwa` keeps for each media file is
+  replaced by the checksum of the new bytes (test S1 showed Keynote works
+  without this, but warns less and saves cleanly with it). A media file whose
+  checksum is not found exactly once in that list is left alone.
 - Media files are recognised by their content, not their extension.
 - Pictures (no per-picture shown size is known, so a cap on the longest side is used):
   - JPEG: downscale to the cap, re-encode under the quality guard.
   - PNG: stays PNG, downscale to the cap, lossless re-encode.
   - TIFF: stays TIFF, downscale to the cap, rewritten with lossless compression.
   - The `-small-` thumbnail copies, HEIC, GIF, PDF, SVG and audio are left alone.
-- Movies: re-encode to HEVC (tagged `hvc1` so Apple players accept it) with AAC
-  sound, keeping the same container type and file name. Movies with transparency
-  are left alone.
+- Movies: re-encode to H.264 with AAC sound, keeping the same container type and
+  file name. Only movies in .mov, .mp4 and .m4v containers are touched. Movies
+  with transparency and HDR movies are left alone. (The approved design said
+  HEVC. Test S2 found H.264 gave the better quality for the size on his clips
+  at these settings. See section 15.)
 - Both physical forms are supported: single zip file and folder package. The
   rebuilt file mirrors the original's layout, entry order and zip storage method.
 - Later improvement, not in version 1: decode the `.iwa` files to learn each
@@ -181,17 +191,22 @@ Apple does not document this format, so version 1 is deliberately careful.
 - Only the pictures inside the PDF are touched. Page content, text, fonts, links,
   bookmarks and form fields are not rebuilt.
 - Pictures above the level's resolution are downsampled, and re-compressed.
+  Slim does this itself, one picture at a time, under the same quality guard
+  as for decks: MuPDF only reads the pictures out and writes the new ones back.
+  (The approved design used MuPDF's own picture shrinking. Test S3 found it
+  unsafe: it has no quality check and damaged some pictures. See section 15.)
+- Only plain 8-bit grey or RGB pictures are candidates. Masks, indexed, CMYK,
+  spot-colour and JPEG 2000 pictures are left alone.
 - Then a lossless tidy-up: drop unused objects, merge duplicates, compress streams.
 - Skipped with a clear message: password-locked PDFs and digitally signed PDFs
   (changing a signed PDF breaks its signature).
 - Mostly-text PDFs will usually come out as "already small".
-- The PDF engine works on all pictures of one kind at once, so the per-picture
-  quality guard of section 9 does not apply to PDFs. Instead the guard works on
-  the whole file: sampled pages of the original and the copy are rendered and
-  compared. If the copy fails, the file is redone one step gentler, once. If it
-  fails again, no copy is written and the row says the PDF could not be made
-  smaller without visible loss.
-- The engine is told to replace a picture only when the new one is smaller.
+- On top of the per-picture guard there is a whole-file safety net: sampled
+  pages of the original and the copy are rendered and compared. If the copy
+  fails, the file is redone one step gentler, once. If it fails again, no copy
+  is written and the row says the PDF could not be made smaller without
+  visible loss.
+- A picture is replaced only when the new one is at least 10 percent smaller.
 - The copy gets a small hidden note in its document info that says Slim made it
   and at which level. A PDF carrying that note is reported as "already small"
   and is not processed again. This stops repeated runs from degrading a PDF.
@@ -207,7 +222,7 @@ feasibility tests, and reports the final numbers.
 | Keynote pictures: longest side cap, pixels | 3840 | 2880 | 1920 |
 | PDF pictures: downsample above → to, ppi | 450 → 300 | 300 → 200 | 225 → 150 |
 | Movie longest side cap, pixels | keep | 1920 | 1280 |
-| Movie quality (lower number is better): H.264 / HEVC | 18 / 20 | 21 / 23 | 24 / 26 |
+| Movie quality (lower number is better): H.264 | 18 | 21 | 24 |
 | Guard strictness | strictest | strict | moderate |
 
 Rules that apply at every level:
@@ -246,13 +261,12 @@ the builder, within the rules above.
 - Pictures: Apple's built-in picture tools, inside the app.
 - Movies: ffmpeg and ffprobe, packed inside the app. Chosen because they read
   every movie type in his decks, including AVI.
-- PDF: MuPDF's `mutool clean`, packed inside the app. Its image options
-  (`--color|gray|bitonal-…-image-subsample-dpi`, `…-recompress-method`,
-  `--recompress-images-when=smaller`) and tidy-up options (`-gggg -z -f -i -Z`)
-  are confirmed in the MuPDF 1.28 documentation. Chosen over Ghostscript because
-  Ghostscript rebuilds whole pages (fonts, transparency and links can change),
-  while MuPDF can touch only the pictures. Ghostscript is the fallback if MuPDF
-  fails its test.
+- PDF: MuPDF's `mutool`, packed inside the app, driven by two small scripts
+  that live in Slim: one reads the pictures out with their shown size, one
+  writes the new pictures back and tidies the file. Chosen over Ghostscript
+  because Ghostscript rebuilds whole pages (fonts, transparency and links can
+  change), while MuPDF can touch only the pictures. MuPDF's own `clean`
+  picture options were tried first and dropped (section 15).
 - Both engines are installed with Homebrew at build time, then copied into the
   app together with the libraries they need, with library paths rewritten so the
   installed app does not depend on Homebrew at run time. This needs Stefan's OK
@@ -351,3 +365,27 @@ Left to the builder:
 - Zip handling, code layout inside the three parts, the look of the window
   beyond the sketch in section 7.
 - Final tuned numbers for the three levels, reported to Stefan.
+
+## 15. What changed while building (2026-12-11)
+
+These differ from the design Stefan approved. Each was decided by Claude while
+building, for the reason given, and is reported to Stefan.
+
+- **Keynote movies use H.264, not HEVC.** On his clips H.264 kept more detail
+  for the size at the chosen settings, and every Apple and Windows player reads it.
+- **PowerPoint movies are scaled to the size they are shown at** (never below
+  640 pixels, never up). Without this the first real deck shrank by 34 percent
+  only; with it, by 83 percent. Cost: someone who enlarges a movie far beyond
+  its slide frame sees it softer than the original.
+- **PDF pictures are shrunk by Slim itself, one at a time, under the quality
+  guard.** MuPDF's built-in picture shrinking has no quality check.
+- **Keynote checksums are always patched** (section 8.2).
+- **A copy must save at least 5 percent and at least 100 KB.**
+- **Keynote decks miss the 50 percent goal.** The two real decks shrink by
+  38 percent at Balanced. PowerPoint decks reach 83 and 92 percent because
+  Slim knows how large each picture and movie is shown; for Keynote it does
+  not (section 8.2, "later improvement"). Quality was not lowered to close
+  the gap.
+- Small additions to the window: clicking the drop zone opens a file picker,
+  the Mac stays awake while files are under way, quitting stops a running job
+  cleanly first.
