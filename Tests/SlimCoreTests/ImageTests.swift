@@ -90,6 +90,13 @@ import UniformTypeIdentifiers
 }
 
 @Suite struct ImageShrinkerTests {
+    @Test func testFittedSizeIsNotPushedUpByRoundingNoise() {
+        // 2880 / 3200 is not exact in binary: the result must still be 2880, not 2881.
+        #expect(ImageShrinker.fittedSize(source: CGSize(width: 3200, height: 2400), needed: CGSize(width: 2880, height: 1)) == CGSize(width: 2880, height: 2160))
+        #expect(ImageShrinker.fittedSize(source: CGSize(width: 1000, height: 3000), needed: CGSize(width: 1, height: 2100)) == CGSize(width: 700, height: 2100))
+        #expect(ImageShrinker.fittedSize(source: CGSize(width: 1001, height: 1001), needed: CGSize(width: 500.2, height: 500.2)) == CGSize(width: 501, height: 501))
+    }
+
     let t = TempDir()
     private func sniff(_ d: Data) -> MediaType { MediaSniffer.type(ofHeader: [UInt8](d.prefix(32))) }
 

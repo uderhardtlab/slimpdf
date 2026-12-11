@@ -24,7 +24,7 @@ import Testing
     }
 
     @Test func testMessagesArePlain() {
-        let all: [SlimError] = [.unsupported, .passwordProtected, .signedPDF, .damaged, .notEnoughDiskSpace(needed: 3_000_000_000),
+        let all: [SlimError] = [.unsupported, .passwordProtected, .signedPDF, .damaged, .oldKeynote, .notEnoughDiskSpace(needed: 3_000_000_000),
                                 .cannotWrite(folder: URL(fileURLWithPath: "/x")), .checkFailed("detail"), .qualityNotMet,
                                 .toolFailed("ffmpeg exit 1"), .cancelled]
         for e in all {
@@ -35,6 +35,8 @@ import Testing
             #expect(!m.contains("ffmpeg") && !m.contains("detail"), "leaks internals: \(m)")
         }
         #expect(SlimError.notEnoughDiskSpace(needed: 3_000_000_000).plainMessage.contains("3 GB"))
+        #expect(SlimError.oldKeynote.plainMessage.contains("Keynote"))
+        #expect(Set(all.map(\.plainMessage)).count == all.count)
     }
 
     @Test func testByteFormat() {

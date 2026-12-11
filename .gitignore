@@ -6,3 +6,4 @@ spikes/out/
 .superpowers/
 .DS_Store
 *.xcodeproj
+.build-cal/

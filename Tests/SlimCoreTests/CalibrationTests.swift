@@ -92,13 +92,45 @@ import Testing
         let report: Report
         switch FileKind.detect(input) {
         case .pptx: report = try PPTXHandler.shrink(input: input, output: output, context: context)
+        case .keynote: report = try KeynoteHandler.shrink(input: input, output: output, context: context)
         default: print("CAL no handler yet for \(input.pathExtension)"); return
         }
-        let old = size(input), new = size(output)
+        let old = treeSize(input), new = treeSize(output)
         print("CAL \(input.lastPathComponent) at \(level.rawValue): \(ByteFormat.string(old)) -> \(ByteFormat.string(new)) \(ByteFormat.percentSaved(old: old, new: new)) in \(Int(Date().timeIntervalSince(t0))) s")
         for line in report.plainSummary() { print("CAL   " + line) }
         for item in report.items.sorted(by: { $0.oldBytes > $1.oldBytes }).prefix(14) {
             print("CAL   \(item.name.padding(toLength: 22, withPad: " ", startingAt: 0)) \(ByteFormat.string(item.oldBytes).padding(toLength: 8, withPad: " ", startingAt: 0)) -> \(ByteFormat.string(item.newBytes).padding(toLength: 8, withPad: " ", startingAt: 0)) \(item.action)")
         }
+    }
+
+    /// SLIM_MOVIE=<file> [SLIM_TRY_LEVEL] [SLIM_MOVIE_TARGET=powerpoint|mov|mp4]: say why a movie is or is not shrunk.
+    @Test func explainAMovie() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_MOVIE"] else { return }
+        let level = Level(rawValue: ProcessInfo.processInfo.environment["SLIM_TRY_LEVEL"] ?? "balanced") ?? .balanced
+        let t = ProcessInfo.processInfo.environment["SLIM_MOVIE_TARGET"] ?? "powerpoint"
+        let target: MovieTarget = t == "powerpoint" ? .powerpoint : .keynote(container: t)
+        let tools = try Tools.locate(), url = URL(fileURLWithPath: path), work = TempDir("movie")
+        let p = try MovieShrinker.probe(url, tools: tools)
+        let size = MovieShrinker.targetSize(p, level: level)
+        let bpp = Double(p.bitRate) / (Double(p.width * p.height) * p.fps)
+        print("CAL \(url.lastPathComponent): \(p.codec) \(p.pixelFormat) \(p.width)x\(p.height) \(p.fps) fps \(Int(p.duration)) s, \(p.bitRate / 1000) kbit/s, \(String(format: "%.3f", bpp)) bits/pixel/frame, streams \(p.videoStreams), alpha \(p.hasAlpha), hdr \(p.isHDR), bySlim \(p.madeBySlim)")
+        print("CAL   target \(size.w)x\(size.h), attempt: \(MovieShrinker.shouldAttempt(p, target: target, level: level))")
+        for attempt in 0..<2 {
+            let crf = level.settings.crfH264 - 3 * attempt
+            let out = work.url.appendingPathComponent("a\(attempt).\(target.fileExtension)")
+            let run = try ProcessRunner.run(tools.ffmpeg, MovieShrinker.arguments(input: url, output: out, probe: p, target: target, crf: crf, size: size))
+            guard run.status == 0 else { print("CAL   crf \(crf): encoder failed: \(run.stderr.suffix(300))"); continue }
+            let s = try MovieShrinker.score(encoded: out, source: url, size: size, tools: tools, isRGB: p.isRGB, isCancelled: { false })
+            print("CAL   crf \(crf): \(ByteFormat.string(self.size(url))) -> \(ByteFormat.string(self.size(out))), score mean \(String(format: "%.4f", s.mean)) p5 \(String(format: "%.4f", s.p5)), passes \(MovieShrinker.passes(s, level))")
+        }
+    }
+
+    private func size(_ url: URL) -> Int64 { SlimCoreTests.size(url) }
+    private func treeSize(_ url: URL) -> Int64 {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return SlimCoreTests.size(url) }
+        var total: Int64 = 0
+        for case let f as String in FileManager.default.enumerator(atPath: url.path)! { total += SlimCoreTests.size(url.appendingPathComponent(f)) }
+        return total
     }
 }
