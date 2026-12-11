@@ -62,4 +62,19 @@ import Testing
         let ok = try ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-tqq", again.path]).status == 0
         print("CAL byte-identical: \(same); unzip test ok: \(ok)")
     }
+
+    /// SLIM_PPTX_ROOT=<unpacked pptx folder>: print the needed size of every media file next to its real size.
+    @Test func printNeededPixelsOfARealDeck() throws {
+        guard let path = ProcessInfo.processInfo.environment["SLIM_PPTX_ROOT"] else { return }
+        let package = try PPTXPackage(root: URL(fileURLWithPath: path))
+        let need = PPTXGeometry.neededPixels(package: package, ppi: 220)
+        print("CAL slide \(package.slideSizeEMU) EMU, \(package.partsWithRelationships().count) parts with relationships")
+        for m in package.mediaFiles() {
+            let u = package.root.appendingPathComponent(m)
+            let img = (try? Data(contentsOf: u)).flatMap { ImageCodec.decode($0) }
+            let real = img.map { "\($0.width)x\($0.height)" } ?? "(not a picture)"
+            let n = need[m].map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"
+            print("CAL \(m.padding(toLength: 28, withPad: " ", startingAt: 0)) \(ByteFormat.string(size(u)).padding(toLength: 8, withPad: " ", startingAt: 0)) real \(real.padding(toLength: 12, withPad: " ", startingAt: 0)) needed at 220 ppi \(n)")
+        }
+    }
 }
