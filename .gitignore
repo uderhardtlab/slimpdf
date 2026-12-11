@@ -1,0 +1,8 @@
+.build/
+Vendor/
+testdata/
+dist/
+spikes/out/
+.superpowers/
+.DS_Store
+*.xcodeproj

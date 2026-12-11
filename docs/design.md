@@ -1,0 +1,353 @@
+# Slim: design
+
+Date: 2026-12-11
+Status: approved by Stefan on 2026-12-11, including the OK to install ffmpeg and
+MuPDF with Homebrew.
+Working name: "Slim" (Claude's call, easy to change).
+
+## 1. Intent and why
+
+Stefan leads a research group. His talks, grant slides and PDFs are full of
+microscopy pictures and movies, and they are very large. He wants a Mac app
+that makes a much smaller copy of a PDF, Keynote or PowerPoint file while the
+result still looks high quality.
+
+The why, in Stefan's words: big size reduction with high quality. The small
+copies are for sending and sharing. Stefan keeps his originals as the master
+(confirmed by Stefan, 2026-12-11). Claude's reading, not confirmed: there is no
+single exact size limit to hit.
+
+## 2. Who it is for
+
+Only Stefan, on his own Mac (Apple Silicon, macOS 27, Keynote and PowerPoint
+installed). Not for the lab, not for Windows. Decided by Stefan.
+
+## 3. What his files look like (measured on his Mac, 2026-12-10)
+
+- About 1,000 decks (541 Keynote, 456 PowerPoint), about 80 GB. 208 are over 100 MB.
+- In the biggest decks, movies are 50 to 85 percent of the size.
+  Example: one 924 MB Keynote file holds 472 MB of .mp4, 134 MB of .m4v,
+  160 MB of TIFF, 116 MB of PNG and only about 29 MB of JPEG.
+- Pictures are mostly TIFF and PNG, so they are stored in bulky formats.
+- One PowerPoint holds a 240 MB .avi movie. Apple's own movie tools cannot read AVI.
+- Keynote files come in two physical forms: a single zip file (with `Index/*.iwa`,
+  `Data/`, `Metadata/`) and a folder package (with `Index.zip`, `Data/`, `Metadata/`,
+  preview JPEGs). Media sits in `Data/` with names like `name-12345.png`, plus small
+  thumbnail copies named `name-small-12346.png`. Some media files have no file
+  extension at all (example: `Data/Hu2`, 120 MB).
+- More than half of the decks are cloud-only placeholders (Google Drive). Reading
+  one makes macOS download it first.
+- About 9,000 PDFs, 35 GB. 87 are over 50 MB. The big ones are slide exports,
+  theses with figures, and scanned books.
+
+## 4. Goals
+
+1. Drop one or many PDF, Keynote (.key) or PowerPoint (.pptx) files on a window
+   and get a smaller copy of each.
+2. Big savings on picture-heavy and movie-heavy files. Target at the default
+   setting: at least 50 percent smaller on movie-heavy decks.
+3. High quality. At the default setting a viewer should not see a difference
+   on a laptop screen or a projector at full screen.
+4. The copy stays a normal, editable Keynote, PowerPoint or PDF file.
+5. Text, charts, vector drawings, animations, builds, notes and movie trim
+   settings are left exactly as they are.
+6. Three strengths: Gentle, Balanced (default), Strong.
+7. The app lives in /Applications and works without anything else installed.
+
+## 5. Non-goals (not in this version)
+
+- Windows, or sharing the app with other people (no Apple notarization).
+- A "must fit under X MB" setting.
+- Removing cropped-away picture areas, unused slide layouts, hidden slides or notes.
+- Word, Excel, Pages, Numbers, old .ppt files.
+- Scanning the disk or the cloud for files on its own.
+- A Finder right-click action.
+- A side-by-side before and after viewer inside the app.
+- Smart per-picture sizing for Keynote (see 8.2).
+- Replacing originals to free up space. If this is added later, it needs gentler
+  defaults, stricter checks, and file dates and Finder tags kept on the copy.
+
+## 6. Anti-goals (these would make it a failure even if it "works")
+
+- The original file is changed, moved or deleted. Never. The app only reads it.
+- A result that opens with a repair prompt, missing media, broken animations
+  or changed movie timing.
+- Visible damage at Balanced: blocky dark areas, banding, soft fine structures
+  in microscopy pictures, smeared movie detail.
+- A "smaller" copy that is actually bigger, or barely smaller.
+- Running the app again on its own output and making the quality worse each time.
+- Sending any file content over the network. The app never goes online.
+
+## 7. What Stefan sees
+
+One window.
+
+```
+┌────────────────────────────────────────────────────┐
+│  Slim                                              │
+│                                                    │
+│        Drop PDF, Keynote or PowerPoint files here  │
+│                                                    │
+│  Strength:   Gentle   [Balanced]   Strong          │
+│                                                    │
+│  MagNet_P5-2024.key     924 MB → 210 MB    -77 %   │
+│  Z02_SU2.pptx           working, movie 3 of 6      │
+│  ▓▓▓▓▓▓▓▓▓▓░░░░░░░░                                │
+│  paper.pdf              already small, no copy     │
+│                                                    │
+│  [Show in Finder]                        [Stop]    │
+└────────────────────────────────────────────────────┘
+```
+
+(The numbers in the sketch are made up.)
+
+- Files can also be dropped on the Dock icon.
+- Files are handled one at a time, in the order dropped.
+- The copy is saved next to the original as `<name>-small.<ext>`. If that name is
+  taken, `<name>-small 2.<ext>`, and so on. If the folder cannot be written to,
+  the app asks where to save.
+- Each finished row shows old size, new size and percent saved. Clicking a row
+  shows a short plain-language report: how many pictures and movies were made
+  smaller, how much each group saved, and what was left alone and why.
+- "Already small": if the whole file would shrink by less than 5 percent, no
+  copy is written and the row says so.
+- Stop cancels the current file and leaves no half-written copy behind.
+- Errors are one plain sentence per file (for example "This PDF is locked with a
+  password"). The original is untouched in every error case.
+- Cloud-only files: the app lets macOS download the file and shows
+  "Downloading from the cloud" on that row. Stop cancels this too.
+- Before starting a file the app checks for free disk space of about three times
+  the file's size. If there is not enough, it says so and does not start.
+- The copy is saved next to the original even inside Google Drive or FAUbox, so
+  it syncs like any other file there.
+
+## 8. How it works
+
+Common steps for every file:
+
+1. Copy nothing in place. Unpack or read the original into a private temp folder
+   on the local disk.
+2. Find the pictures and movies inside.
+3. Shrink each one under the rules in section 9.
+4. Rebuild the file.
+5. Check the rebuilt file (section 10). Only then move it next to the original.
+
+### 8.1 PowerPoint (.pptx)
+
+A .pptx is a zip of XML files plus `ppt/media/`.
+
+- Read the slide, layout and master XML and their relationship files to learn,
+  for each picture, how large it is shown on the slide and how it is cropped.
+  Needed pixels = shown size in inches × the level's pixels per inch, corrected
+  for cropping, taking the largest use if a picture is used more than once.
+  If the shown size cannot be worked out (for example nested group transforms),
+  fall back to a cap based on the slide size.
+- Pictures:
+  - JPEG: downscale if larger than needed, re-encode under the quality guard.
+  - PNG and TIFF with real transparency: stay PNG, downscaled, lossless.
+  - PNG and TIFF without transparency: try JPEG under the quality guard. Use the
+    JPEG only if the guard passes and it is at least 30 percent smaller than the
+    best lossless PNG. Otherwise keep lossless PNG. This keeps flat graphics
+    and screenshots crisp and turns photo-like microscopy pictures into JPEG.
+  - A change of file type updates the relationship files and `[Content_Types].xml`.
+  - Left untouched: EMF, WMF, SVG, embedded PDF, GIF, JPEG XR (.wdp), audio.
+- Movies: re-encode to H.264 in .mp4 with AAC sound, so the deck still plays on
+  Windows PowerPoint. Old formats (AVI, WMV, MPG, MOV) also become .mp4, and the
+  references are updated. Poster pictures and trim settings stay as they are.
+
+### 8.2 Keynote (.key)
+
+Apple does not document this format, so version 1 is deliberately careful.
+
+- Rule for version 1: every file inside keeps its exact name and its file type.
+  Only the bytes of media files in `Data/` change. Nothing in `Index/` is edited
+  unless the feasibility test in section 12 (S1) shows a checksum must be patched.
+- Media files are recognised by their content, not their extension.
+- Pictures (no per-picture shown size is known, so a cap on the longest side is used):
+  - JPEG: downscale to the cap, re-encode under the quality guard.
+  - PNG: stays PNG, downscale to the cap, lossless re-encode.
+  - TIFF: stays TIFF, downscale to the cap, rewritten with lossless compression.
+  - The `-small-` thumbnail copies, HEIC, GIF, PDF, SVG and audio are left alone.
+- Movies: re-encode to HEVC (tagged `hvc1` so Apple players accept it) with AAC
+  sound, keeping the same container type and file name. Movies with transparency
+  are left alone.
+- Both physical forms are supported: single zip file and folder package. The
+  rebuilt file mirrors the original's layout, entry order and zip storage method.
+- Later improvement, not in version 1: decode the `.iwa` files to learn each
+  picture's shown size, and allow PNG or TIFF to become JPEG.
+
+### 8.3 PDF
+
+- Only the pictures inside the PDF are touched. Page content, text, fonts, links,
+  bookmarks and form fields are not rebuilt.
+- Pictures above the level's resolution are downsampled, and re-compressed.
+- Then a lossless tidy-up: drop unused objects, merge duplicates, compress streams.
+- Skipped with a clear message: password-locked PDFs and digitally signed PDFs
+  (changing a signed PDF breaks its signature).
+- Mostly-text PDFs will usually come out as "already small".
+- The PDF engine works on all pictures of one kind at once, so the per-picture
+  quality guard of section 9 does not apply to PDFs. Instead the guard works on
+  the whole file: sampled pages of the original and the copy are rendered and
+  compared. If the copy fails, the file is redone one step gentler, once. If it
+  fails again, no copy is written and the row says the PDF could not be made
+  smaller without visible loss.
+- The engine is told to replace a picture only when the new one is smaller.
+- The copy gets a small hidden note in its document info that says Slim made it
+  and at which level. A PDF carrying that note is reported as "already small"
+  and is not processed again. This stops repeated runs from degrading a PDF.
+
+## 9. Strength levels and the quality guard
+
+Starting values. The builder tunes them on Stefan's real files during the
+feasibility tests, and reports the final numbers.
+
+| | Gentle | Balanced (default) | Strong |
+|---|---|---|---|
+| PowerPoint pictures: pixels per inch as shown | 300 | 220 | 150 |
+| Keynote pictures: longest side cap, pixels | 3840 | 2880 | 1920 |
+| PDF pictures: downsample above → to, ppi | 450 → 300 | 300 → 200 | 225 → 150 |
+| Movie longest side cap, pixels | keep | 1920 | 1280 |
+| Movie quality (lower number is better): H.264 / HEVC | 18 / 20 | 21 / 23 | 24 / 26 |
+| Guard strictness | strictest | strict | moderate |
+
+Rules that apply at every level:
+
+- Never upscale. Never change frame rate, duration or picture proportions.
+- **Quality guard for pictures.** After a lossy re-encode, the new picture is
+  compared with a reference (the original, downscaled the same way). The
+  comparison must judge the worst regions, not only the average, because in
+  fluorescence pictures a mostly black background makes any average look
+  perfect while the bright structures are damaged. If the picture fails, quality
+  is raised and it is tried again, a few times at most. If it still fails, the
+  original bytes are kept.
+- **Quality guard for movies.** The same idea on sampled frames. One retry at
+  higher quality, then keep the original.
+- **Skip rule.** A picture or movie is replaced only if the new version is at
+  least 10 percent smaller. Otherwise its original bytes are kept. This also
+  stops repeated runs from degrading a file that was already shrunk.
+- 16-bit pictures may become 8-bit, since slides are shown at 8-bit. Colour
+  profiles and greyscale are preserved.
+
+The exact similarity measure, thresholds and encoder speed settings are left to
+the builder, within the rules above.
+
+## 10. Safety checks before a copy is handed over
+
+- The original is opened read-only and never written to.
+- PowerPoint: the rebuilt zip is intact, every XML file parses, every
+  relationship points to a file that exists, every file type is declared.
+- Keynote: the rebuilt file has exactly the same list of names as the original.
+- PDF: opens, same page count, same page sizes.
+- All: the new file is smaller than the original.
+- If any check fails, the copy is deleted and the row shows an error.
+
+## 11. Engines and packaging
+
+- Pictures: Apple's built-in picture tools, inside the app.
+- Movies: ffmpeg and ffprobe, packed inside the app. Chosen because they read
+  every movie type in his decks, including AVI.
+- PDF: MuPDF's `mutool clean`, packed inside the app. Its image options
+  (`--color|gray|bitonal-…-image-subsample-dpi`, `…-recompress-method`,
+  `--recompress-images-when=smaller`) and tidy-up options (`-gggg -z -f -i -Z`)
+  are confirmed in the MuPDF 1.28 documentation. Chosen over Ghostscript because
+  Ghostscript rebuilds whole pages (fonts, transparency and links can change),
+  while MuPDF can touch only the pictures. Ghostscript is the fallback if MuPDF
+  fails its test.
+- Both engines are installed with Homebrew at build time, then copied into the
+  app together with the libraries they need, with library paths rewritten so the
+  installed app does not depend on Homebrew at run time. This needs Stefan's OK
+  to install them (asked together with approval of this design).
+- App: Swift and SwiftUI. Three parts: a core library with all the logic, a small
+  command-line tool (for testing and for Claude to run on real files), and the
+  window app. Built with Swift Package Manager plus a build script that
+  assembles `Slim.app`, signs it locally and copies it to /Applications.
+- Not sandboxed (it must run the packed engines and write next to any original).
+- Project folder: `~/claude/slim/`, with its own git repository. This folder is
+  not inside a cloud-synced folder.
+- Licences: ffmpeg (with x264, x265) is GPL and MuPDF is AGPL. Fine for private
+  use on Stefan's Mac. Must be looked at again before the app is given to anyone.
+
+## 12. Risks, and the tests that retire them first
+
+These four short feasibility tests come before the real build. Each uses copies
+of Stefan's real files.
+
+- **S1. Can Keynote media be replaced inside the file?** Take a copy of a real
+  deck, replace one JPEG, one PNG, one TIFF and one movie with re-encoded bytes
+  under the same names, open it in Keynote. Pass means: no warning, media shows
+  and plays, and the deck survives a Save in Keynote. Tested on both physical forms.
+  - If plain replacement fails, try patching the stored checksums in
+    `Index/Metadata.iwa` (a same-length byte replacement).
+  - If that also fails, stop and tell Stefan. Keynote support would then be
+    dropped from version 1, and that is his decision to make.
+- **S2. Which movie encoder?** Compare software and hardware encoders on three
+  real clips for size, similarity and time. Pick per level.
+- **S3. Does the PDF engine hold up?** Run it on real PDFs. Check that text is
+  still selectable, links still work, pages look the same, and decide whether
+  lossless pictures may become JPEG.
+- **S4. Can the engines be packed inside the app?** Verify the packed copies run
+  with no library loaded from Homebrew. If this proves too brittle, stop and ask
+  Stefan, because it changes the "nothing else to install" promise.
+
+## 13. Testing and acceptance
+
+- Automated tests for the logic (size maths, reference rewriting, naming, skip
+  rule, guard decisions) on small made-up files created by the tests themselves.
+  None of Stefan's files go into the repository.
+- Real-file test set, copied into a private, git-ignored folder in the project.
+  All are already downloaded on this Mac:
+  - Keynote, single file: `MagNet_P5-2024_Uderhardt.key` (924 MB)
+  - Keynote, package: `2023-01_MolMed-Seminar.key` (902 MB)
+  - PowerPoint: `Z02_SU2.pptx` (349 MB, mp4 and mov)
+  - PowerPoint with AVI: `A9 Projektvortrag.pptx` (319 MB)
+  - PDF, slide export: `2021-09_PANDORA_B5.pdf` (99 MB)
+  - PDF, slide export: `2024-10_DGVS.pdf` (82 MB)
+  - PDF, text only: any small paper, to prove the "already small" path
+- Slide-by-slide check: Keynote and PowerPoint themselves export every slide of
+  the original and of the copy as pictures, and the two sets are compared. This
+  needs a one-time macOS permission click from Stefan to let the test control
+  Keynote and PowerPoint.
+- If quality and the size targets clash, quality wins. The tests tune for a
+  fixed quality and report the saving that results. A missed size target is
+  reported to Stefan honestly and is not fixed by lowering quality.
+- Done means:
+  1. Balanced makes the four test decks at least 50 percent smaller.
+  2. Each copy opens in its own app with no warning, and all movies play.
+  3. The slide-by-slide check finds no visible difference at Balanced.
+  4. Slide-export PDFs shrink by at least 30 percent with text still selectable.
+  5. Running the app on its own output reports "already small".
+  6. Stefan flips through two shrunk decks and one PDF on his own screen and
+     says the quality is good. His eyes are the final gate.
+
+## 14. Who decided what
+
+Decided by Stefan:
+- Just for him, on this Mac.
+- Option 1: a real Mac app with proven engines packed inside.
+- The small copies are for sending and sharing. He keeps his originals.
+
+Claude's calls, shown to Stefan and not objected to:
+- Many files can be dropped at once.
+- PowerPoint movies stay Windows-playable (H.264). Keynote movies use HEVC.
+- No "fit under X MB" setting in version 1.
+
+Claude's calls, new in this document:
+- The name "Slim".
+- Copies are named `<name>-small` and saved next to the original.
+- Balanced is the default. The starting numbers in section 9.
+- The quality guard and the 10 percent skip rule.
+- Keynote version 1 keeps every file name and type (section 8.2).
+- MuPDF for PDFs, ffmpeg for movies, Apple tools for pictures.
+- The four feasibility tests come first, with the stop points named in section 12.
+- The test set in section 13.
+- Quality wins over the size targets when they clash.
+- PDFs get a whole-file quality check and a "made by Slim" note, not the
+  per-picture guard.
+- Cloud-only files are downloaded by macOS, after a free-space check. Copies are
+  saved next to the original even in synced folders.
+
+Left to the builder:
+- Similarity measure and thresholds, encoder choice and speed settings.
+- Zip handling, code layout inside the three parts, the look of the window
+  beyond the sketch in section 7.
+- Final tuned numbers for the three levels, reported to Stefan.
