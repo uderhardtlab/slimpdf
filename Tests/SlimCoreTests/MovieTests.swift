@@ -37,6 +37,34 @@ enum Movies {
         #expect(size(1281, 721, .gentle) == [1280, 720])
     }
 
+    @Test func testShownSizeScalesDownWithAFloorAndNeverUp() {
+        func size(_ w: Int, _ h: Int, _ l: Level, _ shown: CGSize?) -> [Int] {
+            let s = MovieShrinker.targetSize(Movies.probe(w, h, bitRate: 1), level: l, shown: shown); return [s.w, s.h]
+        }
+        // Shown at 800 x 450 pixels: the movie covers that box, even numbers.
+        #expect(size(1920, 1080, .balanced, CGSize(width: 800, height: 450)) == [800, 450])
+        // A tall frame around a wide movie: the movie must still cover the frame's height.
+        #expect(size(1920, 1080, .balanced, CGSize(width: 400, height: 720)) == [1280, 720])
+        // Shown tiny: never below 640 on the long side.
+        #expect(size(1920, 1080, .balanced, CGSize(width: 340, height: 224)) == [640, 360])
+        #expect(size(1080, 1920, .balanced, CGSize(width: 100, height: 100)) == [360, 640])
+        // A movie smaller than the floor or than its frame is never enlarged.
+        #expect(size(480, 360, .balanced, CGSize(width: 100, height: 100)) == [480, 360])
+        #expect(size(640, 480, .balanced, CGSize(width: 2000, height: 1500)) == [640, 480])
+        // Less than 10 percent to gain: the size is kept.
+        #expect(size(1280, 720, .balanced, CGSize(width: 1200, height: 675)) == [1280, 720])
+        // The level's own cap still applies, whichever is smaller wins.
+        #expect(size(3840, 2160, .strong, CGSize(width: 3000, height: 1600)) == [1280, 720])
+        #expect(size(3840, 2160, .gentle, CGSize(width: 1000, height: 562)) == [1000, 562])
+        #expect(size(3840, 2160, .balanced, nil) == [1920, 1080])
+    }
+
+    @Test func testShownSmallMakesAnEfficientMovieWorthAnAttempt() {
+        let lean = Movies.probe(1920, 1080, bitRate: 1_000_000)
+        #expect(!MovieShrinker.shouldAttempt(lean, target: .powerpoint, level: .balanced))
+        #expect(MovieShrinker.shouldAttempt(lean, target: .powerpoint, level: .balanced, shown: CGSize(width: 600, height: 340)))
+    }
+
     @Test func testArgumentsPowerPoint() {
         let p = Movies.probe(3840, 2160, bitRate: 40_000_000)
         let a = MovieShrinker.arguments(input: URL(fileURLWithPath: "/in/a b.avi"), output: URL(fileURLWithPath: "/out/x.mp4"), probe: p, target: .powerpoint, level: .balanced)

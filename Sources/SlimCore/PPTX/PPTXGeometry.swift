@@ -26,7 +26,7 @@ public enum PPTXGeometry {
             guard !targets.isEmpty else { continue }
             var seen: Set<String> = []
             if let doc = try? XMLDocument(contentsOf: package.root.appendingPathComponent(part)), let top = doc.rootElement() {
-                let scanner = PartScanner(targets: targets, grow: growFactors(top))
+                let scanner = PartScanner(targets: targets, grow: growFactors(top), fullScreen: fullScreenShapes(top))
                 scanner.visit(top, sx: 1, sy: 1, zoom: 1)
                 for use in scanner.uses { record(use.media, use.size); seen.insert(use.media) }
             }
@@ -67,14 +67,35 @@ public enum PPTXGeometry {
         return out
     }
 
+    /// Ids of the shapes whose movie is set to play full screen.
+    private static func fullScreenShapes(_ top: XMLElement) -> Set<String> {
+        var out: Set<String> = []
+        func walk(_ e: XMLElement) {
+            if e.localName == "video", ["1", "true"].contains(e.attribute(forName: "fullScrn")?.stringValue ?? "") {
+                func inner(_ x: XMLElement) {
+                    if x.localName == "spTgt", let id = x.attribute(forName: "spid")?.stringValue { out.insert(id) }
+                    for c in x.children ?? [] { if let ce = c as? XMLElement { inner(ce) } }
+                }
+                inner(e)
+                return
+            }
+            for c in e.children ?? [] { if let ce = c as? XMLElement { walk(ce) } }
+        }
+        walk(top)
+        return out
+    }
+
     private final class PartScanner {
         struct Use { let media: String; let size: CGSize? }
         let targets: [String: String]
         let grow: [String: Double]
+        let fullScreen: Set<String>
         var uses: [Use] = []
         private static let shapes: Set<String> = ["pic", "sp", "cxnSp", "graphicFrame", "grpSp"]
 
-        init(targets: [String: String], grow: [String: Double]) { self.targets = targets; self.grow = grow }
+        init(targets: [String: String], grow: [String: Double], fullScreen: Set<String>) {
+            self.targets = targets; self.grow = grow; self.fullScreen = fullScreen
+        }
 
         func visit(_ e: XMLElement, sx: Double, sy: Double, zoom: Double) {
             switch e.localName ?? "" {
@@ -92,7 +113,8 @@ public enum PPTXGeometry {
             case "pic", "sp", "cxnSp", "graphicFrame":
                 let z = zoom * (grow[shapeID(e)] ?? 1)
                 let xfrm = e.localName == "graphicFrame" ? child(e, "xfrm") : child(e, "spPr").flatMap { child($0, "xfrm") }
-                let shown = size(xfrm.flatMap { child($0, "ext") }).map { CGSize(width: $0.width * sx * z, height: $0.height * sy * z) }
+                var shown = size(xfrm.flatMap { child($0, "ext") }).map { CGSize(width: $0.width * sx * z, height: $0.height * sy * z) }
+                if fullScreen.contains(shapeID(e)) { shown = nil }        // plays over the whole slide
                 collect(e, size: shown, sx: sx, sy: sy, zoom: z)
             case "bg":
                 collect(e, size: nil, sx: sx, sy: sy, zoom: zoom)             // a background covers the slide

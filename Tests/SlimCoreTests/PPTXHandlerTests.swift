@@ -185,6 +185,24 @@ final class EventLog: @unchecked Sendable {
         #expect(!exists(output))
     }
 
+    @Test func testMovieShownSmallIsScaledToItsFrame() throws {
+        let t = TempDir()
+        let f = PPTXFixture(extraDefaults: #"<Default Extension="mp4" ContentType="video/mp4"/>"#)
+        let dir = f.root.appendingPathComponent("ppt/media")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Movies.make(dir.appendingPathComponent("media1.mp4"), seconds: 1, size: "1280x720", video: ["-c:v", "mpeg4", "-q:v", "2"])
+        f.write("ppt/media/media1.mp4", try Data(contentsOf: dir.appendingPathComponent("media1.mp4")))
+        f.write("ppt/media/image1.png", Data([1]))
+        // Shown 2 inches wide: 440 pixels at 220 per inch, lifted to the floor of 640.
+        f.addPart("ppt/slides/slide1.xml", shapes: PPTXFixture.pic(id: 2, rId: "rId1", cx: 1_828_800, cy: 1_028_700, extra: #"<a:videoFile r:link="rId2"/>"#),
+                  rels: [("rId1", PPTXFixture.imageType, "../media/image1.png", false), ("rId2", PPTXFixture.videoType, "../media/media1.mp4", false)])
+        let input = f.zip(to: t.url.appendingPathComponent("in.pptx")), output = t.url.appendingPathComponent("out.pptx")
+        _ = try PPTXHandler.shrink(input: input, output: output, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("work")))
+        let unpacked = t.sub("u"); try ZipArchive.extract(output, to: unpacked)
+        let p = try MovieShrinker.probe(unpacked.appendingPathComponent("ppt/media/media1.mp4"), tools: Movies.tools)
+        #expect(p.width == 640 && p.height == 360 && p.codec == "h264")
+    }
+
     // Review Focus 2: a deck with nothing to shrink still comes through whole.
     @Test func testDeckWithoutMediaComesThroughUnchanged() throws {
         let t = TempDir()

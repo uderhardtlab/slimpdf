@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// What ffprobe says about a movie file.
@@ -111,21 +112,30 @@ public enum MovieShrinker {
                           madeBySlim: comment.hasPrefix(marker))
     }
 
-    /// The longest side capped to the level's limit, aspect kept, even numbers, never upscaled.
-    public static func targetSize(_ p: MovieProbe, level: Level) -> (w: Int, h: Int) {
-        var w = Double(p.width), h = Double(p.height)
-        if let cap = level.settings.movieLongEdge, max(w, h) > Double(cap) {
-            let scale = Double(cap) / max(w, h)
-            w *= scale; h *= scale
+    /// A movie that is shown small is never scaled below this on its long side.
+    static let shownFloor = 640.0
+
+    /// The size to encode at: the longest side capped to the level's limit and, when the size the movie is
+    /// shown at is known, no larger than needed to cover that. Aspect kept, even numbers, never upscaled.
+    ///
+    /// - Parameter shown: the pixel size of the frame the movie plays in, at the level's pixels per inch.
+    public static func targetSize(_ p: MovieProbe, level: Level, shown: CGSize? = nil) -> (w: Int, h: Int) {
+        let w = Double(p.width), h = Double(p.height)
+        var scale = 1.0
+        if let cap = level.settings.movieLongEdge, max(w, h) > Double(cap) { scale = Double(cap) / max(w, h) }
+        if let shown, shown.width > 0, shown.height > 0, w > 0, h > 0 {
+            let cover = max(Double(shown.width) / w, Double(shown.height) / h)
+            let s = max(cover, shownFloor / max(w, h))
+            if s <= 0.9 { scale = min(scale, s) }       // under 10 percent to gain: keep the size
         }
-        func even(_ v: Double) -> Int { max(2, Int(v.rounded(.down)) / 2 * 2) }
-        return (even(w), even(h))
+        func even(_ v: Double) -> Int { max(2, Int((v + 1e-6).rounded(.down)) / 2 * 2) }
+        return (even(w * scale), even(h * scale))
     }
 
-    public static func shouldAttempt(_ p: MovieProbe, target: MovieTarget, level: Level) -> Bool {
+    public static func shouldAttempt(_ p: MovieProbe, target: MovieTarget, level: Level, shown: CGSize? = nil) -> Bool {
         guard p.videoStreams == 1, !p.hasAlpha, !p.isHDR, !p.madeBySlim,
               p.width > 0, p.height > 0, p.fps > 0, p.duration > 0 else { return false }
-        let t = targetSize(p, level: level)
+        let t = targetSize(p, level: level, shown: shown)
         let downscale = t.w < p.width - 1 || t.h < p.height - 1
         if downscale { return true }
         let bitsPerPixel = Double(p.bitRate) / (Double(p.width * p.height) * p.fps)
@@ -189,15 +199,15 @@ public enum MovieShrinker {
     /// Re-encodes one movie into `folder`. nil means "leave it alone": not a readable movie, transparency,
     /// several picture tracks, HDR, already efficient, the quality check failed twice, or not at least 10 percent smaller.
     /// Throws only `.cancelled`.
-    public static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL,
+    public static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL, shown: CGSize? = nil,
                               isCancelled: @Sendable @escaping () -> Bool) throws -> URL? {
-        try shrink(url, target: target, level: level, tools: tools, into: folder, isCancelled: isCancelled, score: nil)
+        try shrink(url, target: target, level: level, tools: tools, into: folder, shown: shown, isCancelled: isCancelled, score: nil)
     }
 
-    static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL,
+    static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL, shown: CGSize? = nil,
                        isCancelled: @Sendable @escaping () -> Bool, score: Scorer?) throws -> URL? {
-        guard let p = try? probe(url, tools: tools), shouldAttempt(p, target: target, level: level) else { return nil }
-        let size = targetSize(p, level: level)
+        guard let p = try? probe(url, tools: tools), shouldAttempt(p, target: target, level: level, shown: shown) else { return nil }
+        let size = targetSize(p, level: level, shown: shown)
         let sourceBytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         let out = folder.appendingPathComponent("\(UUID().uuidString).\(target.fileExtension)")
         var keep = false

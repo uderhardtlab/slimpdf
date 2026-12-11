@@ -117,6 +117,26 @@ import Testing
         #expect(try need(f) == CGSize(width: 550, height: 550))
     }
 
+    @Test func testFullScreenMovieNeedsTheWholeSlide() throws {
+        let f = PPTXFixture()
+        f.write("ppt/media/media1.mp4", Data([1]))
+        f.write("ppt/media/media2.mp4", Data([1]))
+        func video(_ spid: Int, _ extra: String) -> String {
+            #"<p:video\#(extra)><p:cMediaNode vol="80000"><p:cTn id="\#(spid + 20)" fill="hold" display="0"/><p:tgtEl><p:spTgt spid="\#(spid)"/></p:tgtEl></p:cMediaNode></p:video>"#
+        }
+        let timing = #"<p:timing><p:tnLst><p:par><p:cTn id="1"><p:childTnLst>\#(video(2, #" fullScrn="1""#))\#(video(3, ""))</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
+        let shapes = PPTXFixture.pic(id: 2, rId: "rId1", cx: 914_400, cy: 914_400, extra: #"<a:videoFile r:link="rId5"/>"#)
+            + PPTXFixture.pic(id: 3, rId: "rId2", cx: 914_400, cy: 914_400, extra: #"<a:videoFile r:link="rId6"/>"#)
+        f.write("ppt/media/image1.png", Data([1])); f.write("ppt/media/image2.png", Data([1]))
+        f.addPart("ppt/slides/slide1.xml", shapes: shapes, timing: timing, rels: [
+            ("rId1", PPTXFixture.imageType, "../media/image1.png", false), ("rId2", PPTXFixture.imageType, "../media/image2.png", false),
+            ("rId5", PPTXFixture.videoType, "../media/media1.mp4", false), ("rId6", PPTXFixture.videoType, "../media/media2.mp4", false)])
+        // Played full screen: the whole slide. Played in its frame: the frame.
+        #expect(try need(f, "ppt/media/media1.mp4") == slide220)
+        #expect(try need(f, "ppt/media/image1.png") == slide220)
+        #expect(try need(f, "ppt/media/media2.mp4") == CGSize(width: 220, height: 220))
+    }
+
     @Test func testLayoutAndMasterPicturesAreCounted() throws {
         let f = PPTXFixture()
         f.write("ppt/media/image1.png", Data([1]))

@@ -89,8 +89,9 @@ public enum PPTXHandler {
             let url = root.appendingPathComponent(path)
             let oldBytes = fileSize(url)
             let name = (path as NSString).lastPathComponent
+            // Like a picture, a movie needs no more pixels than the frame it plays in.
             if let new = try MovieShrinker.shrink(url, target: .powerpoint, level: context.level, tools: context.tools,
-                                                 into: movieFolder, isCancelled: context.isCancelled) {
+                                                 into: movieFolder, shown: need[path], isCancelled: context.isCancelled) {
                 var final = path
                 if (path as NSString).pathExtension.lowercased() != "mp4" {
                     final = try package.renameMedia(path, to: (path as NSString).deletingPathExtension + ".mp4")
