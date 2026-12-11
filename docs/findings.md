@@ -149,3 +149,59 @@ Unpacking and repacking the 924 MB test deck takes under 2 seconds and passes `u
 The repacked file is 120 bytes shorter than Keynote's: Keynote puts a 20-byte extra field in the
 local header of its last six entries (metadata and previews) that the table of contents does not
 mention. The S1 rebuilds had none of them and Keynote opened, exported and saved those files.
+
+## Acceptance on the real files (2026-12-11, Balanced, release build)
+
+Run with `slim shrink --level balanced --out testdata/out <file>`, one file at a time.
+
+| file | original | copy | saved | time | pictures made smaller | movies made smaller |
+|---|---|---|---|---|---|---|
+| Z02_SU2.pptx | 366 MB | 64 MB | 83 % | 39 s | 19 of 26 | 7 of 7 |
+| A9 Projektvortrag.pptx | 334 MB | 28 MB | 92 % | 10 s | most | 2 of 3 |
+| MagNet_P5-2024_Uderhardt.key (single file) | 969 MB | 602 MB | 38 % | 123 s | 117 of 345 | 8 of 13 |
+| 2023-01_MolMed-Seminar.key (folder form) | 946 MB | 586 MB | 38 % | 195 s | 71 of 236 | 17 of 38 |
+| 2021-09_PANDORA_B5.pdf | 105 MB | 16 MB | 84 % | 13 s | 22 of 34 | n/a |
+| 2024-10_DGVS.pdf | 87 MB | 39 MB | 55 % | 10 s | 64 of 160 | n/a |
+| text-only.pdf | 438 KB | no copy | "already small" | 0 s | none | n/a |
+
+Against "Done means" in the design, section 13:
+
+1. **Decks at least 50 percent smaller: met for PowerPoint, missed for Keynote.** Both
+   Keynote decks land at 38 percent. Slim does not know how large a picture or movie is
+   shown in a Keynote deck, so it can only cap sizes. In the MolMed deck every changed
+   picture has identical pixels (lossless repacking of TIFF and PNG); nearly all of the
+   saving there is movies. Quality was not lowered to close the gap.
+2. **Copies open in their own app.** Keynote opened both copies and exported them with
+   no blocking alert. PowerPoint opened both copies with a normal document window and
+   all slide thumbnails drawn (window pictures taken); no repair prompt. Every movie in
+   every copy was decoded to the end with ffmpeg: no errors that the original does not
+   also have (two untouched movies in MolMed carry a timestamp warning in the original
+   too), same frame count, same duration, same number of sound tracks. Movies were not
+   played by hand inside Keynote or PowerPoint.
+3. **Slide by slide.**
+   - Keynote, slide pictures (1920x1080): MagNet 21 of 24 slides byte-identical, lowest
+     mean 0.9975; MolMed 37 of 37 byte-identical.
+   - Keynote, full-quality PDF export rendered at 2880 pixels wide: MagNet 56 pages,
+     lowest mean 0.9982, lowest worst-spot 0.955 (first frame of a re-encoded movie;
+     the pair was looked at enlarged and shows no visible difference); MolMed 37 pages,
+     no changed pixel.
+   - PowerPoint decks: PowerPoint's own export needs a macOS permission click that only
+     Stefan can give, so the slides were exported by Keynote's PowerPoint import instead
+     (959x540). A9: lowest mean 0.9875, Z02: lowest mean 0.9965. The least alike spots
+     (a grey electron micrograph, a noisy false-colour picture) were looked at enlarged
+     and show no visible difference; at this small export size Keynote's own downscaling
+     of a 2048-pixel picture and of the 640-pixel copy differ slightly.
+   - The largest single saving, a raw 2048x2048 time-lapse (252 MB) that became a
+     640x640 H.264 movie (467 KB) because it plays in a small frame: one frame compared
+     at the delivered size, mean difference 1 of 255, no visible difference enlarged 2x.
+4. **PDFs at least 30 percent smaller with text intact: met.** 84 and 55 percent. Text
+   extraction identical, link count and targets identical, font count identical, page
+   safety net: mean 0.997 / worst 0.928 and mean 0.998 / worst 0.970.
+5. **Second run says "already small": met** for all six copies (0 to 131 s each; Keynote
+   is slow because every movie is tried again before the 10 percent rule rejects it).
+6. **Stefan's own look: open.** This is the last gate.
+
+The installed app (`/Applications/Slim.app`, 104 MB): packed engines hold no reference
+to Homebrew and load only system libraries and the app's own; three files opened with
+the app gave the same numbers as the command-line tool; quitting in the middle of a
+deck left no helper process, no work folder and no partial copy.

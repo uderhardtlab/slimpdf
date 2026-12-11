@@ -7,3 +7,4 @@ spikes/out/
 .DS_Store
 *.xcodeproj
 .build-cal/
+check-these/

@@ -29,7 +29,12 @@ on run argv
         delay 0.5
       end repeat
       if d is missing value then error "Keynote did not open " & deckPath
-      export d to (POSIX file outPath) as slide images with properties {image format:PNG, skipped slides:true}
+      if (system attribute "SLIM_EXPORT") is "pdf" then
+        -- One PDF with pictures at full quality: shows the full-size pictures, which slide images do not.
+        export d to (POSIX file (outPath & "/slides.pdf")) as PDF with properties {PDF image quality:Best, skipped slides:true}
+      else
+        export d to (POSIX file outPath) as slide images with properties {image format:PNG, skipped slides:true}
+      end if
       close d saving no
     end tell
   end timeout
