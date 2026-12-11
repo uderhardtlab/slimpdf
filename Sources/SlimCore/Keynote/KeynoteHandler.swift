@@ -46,6 +46,7 @@ public enum KeynoteHandler {
 
         // Pictures, several at a time. No shown size is known, so the longest side is capped.
         context.progress(.stage("Pictures"))
+        if !pictures.isEmpty { context.progress(.item(done: 0, total: pictures.count, label: "picture")) }
         let cap = CGFloat(context.level.settings.keynoteLongEdge)
         let outcomes = Locked<[Int: ImageOutcome]>([:])
         let done = Locked<Int>(0)
@@ -78,7 +79,7 @@ public enum KeynoteHandler {
         }
 
         // Movies, one at a time: the encoder already uses every core.
-        if !movies.isEmpty { context.progress(.stage("Movies")) }
+        if !movies.isEmpty { context.progress(.stage("Movies")); context.progress(.item(done: 0, total: movies.count, label: "movie")) }
         for (i, item) in movies.enumerated() {
             try context.checkCancelled()
             let name = item.url.lastPathComponent

@@ -5,7 +5,7 @@ let package = Package(
     name: "Slim",
     platforms: [.macOS(.v15)],
     targets: [
-        .target(name: "SlimCore", resources: [.copy("Resources")]),
+        .target(name: "SlimCore"),
         .executableTarget(name: "slim", dependencies: ["SlimCore"]),
         .executableTarget(name: "SlimApp", dependencies: ["SlimCore"]),
         .testTarget(name: "SlimCoreTests", dependencies: ["SlimCore"]),

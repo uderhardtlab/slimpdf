@@ -45,6 +45,7 @@ public enum PPTXHandler {
 
         // Pictures, several at a time.
         context.progress(.stage("Pictures"))
+        if !pictures.isEmpty { context.progress(.item(done: 0, total: pictures.count, label: "picture")) }
         let outcomes = Locked<[Int: ImageOutcome]>([:])
         let done = Locked<Int>(0)
         DispatchQueue.concurrentPerform(iterations: pictures.count) { i in
@@ -83,7 +84,7 @@ public enum PPTXHandler {
         }
 
         // Movies, one at a time: the encoder already uses every core.
-        if !movies.isEmpty { context.progress(.stage("Movies")) }
+        if !movies.isEmpty { context.progress(.stage("Movies")); context.progress(.item(done: 0, total: movies.count, label: "movie")) }
         for (i, path) in movies.enumerated() {
             try context.checkCancelled()
             let url = root.appendingPathComponent(path)

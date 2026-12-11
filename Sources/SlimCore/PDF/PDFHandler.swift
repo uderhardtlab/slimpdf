@@ -116,6 +116,7 @@ public enum PDFHandler {
         let candidates = pictures.filter { $0.skip == nil && $0.png != nil }
 
         context.progress(.stage("Pictures"))
+        if !candidates.isEmpty { context.progress(.item(done: 0, total: candidates.count, label: "picture")) }
         let chosen = Locked<[Int: Replacement]>([:])
         let done = Locked<Int>(0)
         DispatchQueue.concurrentPerform(iterations: candidates.count) { i in
