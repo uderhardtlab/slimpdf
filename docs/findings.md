@@ -157,7 +157,7 @@ Run with `slim shrink --level balanced --out testdata/out <file>`, one file at a
 | file | original | copy | saved | time | pictures made smaller | movies made smaller |
 |---|---|---|---|---|---|---|
 | Z02_SU2.pptx | 366 MB | 64 MB | 83 % | 39 s | 19 of 26 | 7 of 7 |
-| A9 Projektvortrag.pptx | 334 MB | 28 MB | 92 % | 10 s | most | 2 of 3 |
+| A9 Projektvortrag.pptx | 334 MB | 28 MB | 92 % | 10 s | 22 of 35 | 2 of 3 |
 | MagNet_P5-2024_Uderhardt.key (single file) | 969 MB | 602 MB | 38 % | 123 s | 117 of 345 | 8 of 13 |
 | 2023-01_MolMed-Seminar.key (folder form) | 946 MB | 586 MB | 38 % | 195 s | 71 of 236 | 17 of 38 |
 | 2021-09_PANDORA_B5.pdf | 105 MB | 16 MB | 84 % | 13 s | 22 of 34 | n/a |
