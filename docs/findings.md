@@ -126,3 +126,17 @@ libraries into `Vendor/` (103 MB) and rewrites every library path to `@loader_pa
   no library loaded from Homebrew.
 - The packed ffmpeg encodes with libx264 and libx265. A copy of `Vendor/` moved to
   another folder still runs.
+
+## Folder form (older Keynote decks)
+
+Result: **pass**. `2023-01_MolMed-Seminar.key` (a package folder with `Index.zip`) with one JPEG,
+one PNG and one movie replaced and their three checksums patched opens in Keynote and exports
+37 slides. 36 are identical to the unchanged copy, the one with a replaced picture scores 0.9999.
+`scripts/export-slides.sh` needed a fix: Keynote reports a folder-style deck with a trailing slash.
+
+## Apple's JPEG writer and colour detail
+
+ImageIO writes 4:2:0 chroma at every quality below 1.0. The undocumented properties
+`kCGImageDestinationChromaSubSamplingX` / `Y` set to 1 give 4:4:4 (checked by reading the
+file's SOF header). Slim tries 4:2:0 first and 4:4:4 next at each quality step, and a unit
+test pins that the key still works.
