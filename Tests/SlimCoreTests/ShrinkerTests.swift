@@ -37,6 +37,68 @@ func listing(_ folder: URL) -> [String] { ((try? FileManager.default.contentsOfD
         #expect(!Shrinker.isCloudOnly(fileSize: 0, allocatedSize: 0))
     }
 
+    @Test func testFilesWithNothingOnThisMacAreFound() {
+        let home = t.sub("cloud")
+        let local = t.file("cloud/a.pdf", [1, 2, 3])
+        let away = home.appendingPathComponent("b.pdf"); sparse(away, 300_000)
+        #expect(Shrinker.cloudOnlyFiles(in: away).map(\.lastPathComponent) == ["b.pdf"])
+        #expect(Shrinker.cloudOnlyFiles(in: local).isEmpty)
+        // A folder deck: only the files that are away, however small the others are.
+        #expect(Shrinker.cloudOnlyFiles(in: home).map(\.lastPathComponent) == ["b.pdf"])
+    }
+
+    @Test func testStopDuringACloudDownloadEndsAtOnce() {
+        let home = t.sub("home"), tmp = t.sub("tmp")
+        let input = home.appendingPathComponent("talk.pdf"); sparse(input, 300_000)
+        let stop = Locked(false), stages = Locked<[String]>([])
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let start = Date()
+        #expect(throws: SlimError.cancelled) {
+            try Shrinker.shrink(input, options: ShrinkOptions(level: .balanced, outputFolder: nil), tools: Movies.tools,
+                                progress: { if case .stage(let s) = $0 { stages.update { $0.append(s) } } },
+                                isCancelled: { stop.value }, workParent: tmp,
+                                fetch: { _, _ in stop.update { $0 = true }; gate.wait() })      // a download that never ends
+        }
+        #expect(Date().timeIntervalSince(start) < 10)      // the gate is still shut: coming back at all is the proof
+        #expect(stages.value == ["Downloading from the cloud"])
+        #expect(listing(home) == ["talk.pdf"])
+        #expect(listing(tmp).isEmpty)
+    }
+
+    @Test func testCloudFileThatCannotBeFetchedIsNamedAsSuch() {
+        let input = t.sub("home").appendingPathComponent("talk.pdf"); sparse(input, 300_000)
+        #expect(throws: SlimError.cannotDownload) {
+            try Shrinker.shrink(input, options: ShrinkOptions(level: .balanced, outputFolder: nil), tools: Movies.tools,
+                                progress: { _ in }, isCancelled: { false }, workParent: t.sub("tmp"),
+                                fetch: { _, _ in throw CocoaError(.fileReadUnknown) })
+        }
+        #expect(SlimError.cannotDownload.plainMessage.contains("cloud"))
+    }
+
+    @Test func testCloudFilesAreFetchedBeforeTheDeckIsRead() throws {
+        let k = KeynoteFixture(.folder)
+        sparse(k.input.appendingPathComponent("Data/ghost-9.bin"), 200_000)
+        let log = Locked<[String]>([])
+        _ = try Shrinker.shrink(k.input, options: ShrinkOptions(level: .balanced, outputFolder: t.sub("out")), tools: Movies.tools,
+                                progress: { if case .stage(let s) = $0 { log.update { $0.append(s) } } },
+                                isCancelled: { false }, workParent: t.sub("tmp"),
+                                fetch: { file, stopped in
+                                    try Shrinker.readThrough(file, stopped: stopped)
+                                    log.update { $0.append("fetched \(file.lastPathComponent)") }
+                                })
+        // "Reading" must not replace the download notice while the download is still under way.
+        #expect(Array(log.value.prefix(3)) == ["Downloading from the cloud", "fetched ghost-9.bin", "Reading"])
+    }
+
+    @Test func testReadThroughStopsWhenAsked() throws {
+        let file = t.file("big.bin", [UInt8](repeating: 7, count: 100_000))
+        let asked = Locked(0)
+        try Shrinker.readThrough(file, stopped: { asked.update { $0 += 1 }; return false })
+        #expect(asked.value >= 1)
+        try Shrinker.readThrough(file, stopped: { true })          // returns without reading
+    }
+
     @Test func testCopyIsWrittenNextToTheOriginal() throws {
         let home = t.sub("home"), tmp = t.sub("tmp")
         let input = PDFs.pictureHeavy(home.appendingPathComponent("talk.pdf"))
@@ -281,5 +343,41 @@ func listing(_ folder: URL) -> [String] { ((try? FileManager.default.contentsOfD
         #expect(SlimCLI.run(["shrink", input.path], tools: Movies.tools, out: { out.add($0) }) == 0)
         #expect(out.value.count == 1 && out.value[0].hasPrefix("talk.pdf  ") && out.value[0].contains(" → ") && out.value[0].hasSuffix(" %"))
         #expect(exists(t.url.appendingPathComponent("talk-small.pdf")))
+    }
+}
+
+@Suite struct AbandonableTests {
+    @Test func testResultAndErrorsComeBack() throws {
+        #expect(try Abandonable.run(isCancelled: { false }) { _ in 7 } == 7)
+        #expect(throws: SlimError.damaged) { try Abandonable.run(isCancelled: { false }) { _ -> Int in throw SlimError.damaged } }
+    }
+
+    @Test func testStopDoesNotWaitForBlockedWork() {
+        let gate = DispatchSemaphore(value: 0)
+        let stop = Locked(false), told = Locked<Bool?>(nil)
+        let start = Date()
+        #expect(throws: SlimError.cancelled) {
+            try Abandonable.run(isCancelled: { stop.value }) { stopped in
+                stop.update { $0 = true }
+                gate.wait()                                 // a read that does not come back
+                told.update { $0 = stopped() }
+            }
+        }
+        #expect(Date().timeIntervalSince(start) < 10)      // the gate is still shut: coming back at all is the proof
+        // The work left behind learns that nobody waits for it any more.
+        gate.signal()
+        let limit = Date().addingTimeInterval(3)
+        while told.value == nil, Date() < limit { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(told.value == true)
+    }
+
+    @Test func testWorkIsToldAboutAStopItCanSeeItself() throws {
+        let stop = Locked(false)
+        #expect(throws: SlimError.cancelled) {
+            try Abandonable.run(isCancelled: { stop.value }) { stopped in
+                stop.update { $0 = true }
+                if stopped() { throw SlimError.cancelled }
+            }
+        }
     }
 }

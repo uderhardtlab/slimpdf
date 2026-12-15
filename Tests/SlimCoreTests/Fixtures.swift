@@ -23,6 +23,14 @@ final class TempDir {
     }
 }
 
+/// A file with a size but nothing on disk, which is how a file that lives only in the cloud looks.
+func sparse(_ url: URL, _ bytes: UInt64) {
+    FileManager.default.createFile(atPath: url.path, contents: nil)
+    let handle = try! FileHandle(forWritingTo: url)
+    try! handle.truncate(atOffset: bytes)
+    try! handle.close()
+}
+
 func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 func size(_ url: URL) -> Int64 { Int64((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0) }
 

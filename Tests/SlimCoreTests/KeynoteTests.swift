@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import Testing
@@ -312,4 +313,59 @@ final class ShrunkKeynote: @unchecked Sendable {
 
 extension ShrunkKeynote: CustomTestStringConvertible {
     var testDescription: String { fixture.form == .singleFile ? "single file" : "folder" }
+}
+
+@Suite struct KeynoteFolderCopyTests {
+    let t = TempDir("keycopy")
+
+    @Test func testFolderDeckIsCopiedFileByFileAndStopsBetweenFiles() {
+        let k = KeynoteFixture(.folder)
+        let stop = Locked(false), copied = Locked(0)
+        #expect(throws: SlimError.cancelled) {
+            _ = try KeynotePackage(input: k.input, workFolder: t.sub("w"), isCancelled: { stop.value }, copy: { from, to in
+                try FileManager.default.copyItem(at: from, to: to)
+                copied.update { $0 += 1 }
+                stop.update { $0 = true }
+            })
+        }
+        #expect(copied.value == 1)
+    }
+
+    @Test func testStopDuringABigFileOfAFolderDeckEndsAtOnce() {
+        let k = KeynoteFixture(.folder)
+        let stop = Locked(false)
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let start = Date()
+        #expect(throws: SlimError.cancelled) {
+            _ = try KeynotePackage(input: k.input, workFolder: t.sub("w"), isCancelled: { stop.value }, copy: { _, _ in
+                stop.update { $0 = true }
+                gate.wait()                                 // a copy that does not come back
+            })
+        }
+        #expect(Date().timeIntervalSince(start) < 10)      // the gate is still shut: coming back at all is the proof
+    }
+
+    @Test func testFolderDeckCopyKeepsEverythingTheOldCopyKept() throws {
+        let k = KeynoteFixture(.folder)
+        let fm = FileManager.default
+        try fm.createDirectory(at: k.input.appendingPathComponent("Metadata/empty"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: k.input.appendingPathComponent("Metadata/link").path, withDestinationPath: "x.plist")
+        try Data([9]).write(to: k.input.appendingPathComponent("Metadata/.hidden"))
+        let tag = "com.apple.metadata:_kMDItemUserTags", value: [UInt8] = [1, 2, 3, 4]
+        #expect(setxattr(k.input.path, tag, value, value.count, 0, 0) == 0)
+
+        let package = try KeynotePackage(input: k.input, workFolder: t.sub("w"))
+        var isFolder: ObjCBool = false
+        #expect(fm.fileExists(atPath: package.root.appendingPathComponent("Metadata/empty").path, isDirectory: &isFolder) && isFolder.boolValue)
+        #expect(try fm.destinationOfSymbolicLink(atPath: package.root.appendingPathComponent("Metadata/link").path) == "x.plist")
+        #expect(try Data(contentsOf: package.root.appendingPathComponent("Metadata/.hidden")) == Data([9]))
+        var read = [UInt8](repeating: 0, count: 16)
+        let n = getxattr(package.root.path, tag, &read, read.count, 0, 0)
+        #expect(n == 4 && Array(read.prefix(4)) == value)
+        #expect(KeynotePackage.files(under: package.root) == KeynotePackage.files(under: k.input))
+        for path in KeynotePackage.files(under: k.input) where !path.hasSuffix("link") {
+            #expect(try Data(contentsOf: package.root.appendingPathComponent(path)) == Data(contentsOf: k.input.appendingPathComponent(path)), "\(path)")
+        }
+    }
 }

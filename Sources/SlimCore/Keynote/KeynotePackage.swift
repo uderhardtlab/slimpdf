@@ -18,7 +18,9 @@ public struct KeynotePackage {
     static let checksumList = "Index/Metadata.iwa"
 
     /// Unpacks (single file) or copies (folder) the original into `workFolder`. The original is only read.
-    public init(input: URL, workFolder: URL, isCancelled: @Sendable () -> Bool = { false }) throws {
+    /// `copy` copies one file of a folder deck; it stands in for the system's own copy in tests.
+    public init(input: URL, workFolder: URL, isCancelled: @escaping @Sendable () -> Bool = { false },
+                copy: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }) throws {
         let fm = FileManager.default
         var isFolder: ObjCBool = false
         guard fm.fileExists(atPath: input.path, isDirectory: &isFolder) else { throw SlimError.damaged }
@@ -36,7 +38,11 @@ public struct KeynotePackage {
             guard fm.fileExists(atPath: indexZip.path) else { throw SlimError.damaged }
             entries = try ZipArchive.list(indexZip)
             try fm.createDirectory(at: workFolder, withIntermediateDirectories: true)
-            try fm.copyItem(at: input, to: root)
+            // File by file, on a thread a stop request can walk away from: one deck can hold many gigabytes.
+            let target = root
+            try Abandonable.run(isCancelled: isCancelled) { stopped in
+                try Self.copyTree(from: input, to: target, stopped: stopped, copy: copy)
+            }
             if isCancelled() { throw SlimError.cancelled }
             indexRoot = workFolder.appendingPathComponent("key-index")
             try fm.createDirectory(at: indexRoot, withIntermediateDirectories: true)
@@ -101,6 +107,31 @@ public struct KeynotePackage {
         case .folder:
             let inner = try ZipArchive.list(output.appendingPathComponent("Index.zip")).map(\.name)
             return Self.files(under: output) == originalFiles && inner == entries.map(\.name)
+        }
+    }
+
+    /// Copies a folder like the system does (files, links, empty folders, tags and dates of folders),
+    /// but one file at a time, and gives up between files once `stopped` says so.
+    static func copyTree(from source: URL, to target: URL, stopped: () -> Bool, copy: (URL, URL) throws -> Void) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        var folders = [""]
+        guard let walker = fm.enumerator(atPath: source.path) else { throw SlimError.damaged }
+        for case let path as String in walker {
+            if stopped() { throw SlimError.cancelled }
+            let from = source.appendingPathComponent(path), to = target.appendingPathComponent(path)
+            let type = (try? fm.attributesOfItem(atPath: from.path)[.type]) as? FileAttributeType
+            if type == .typeDirectory {
+                try fm.createDirectory(at: to, withIntermediateDirectories: true)
+                folders.append(path)
+            } else {
+                try copy(from, to)
+            }
+        }
+        // Tags, permissions and dates of the folders themselves, deepest first, after their contents are in place.
+        for path in folders.reversed() {
+            let from = path.isEmpty ? source : source.appendingPathComponent(path), to = path.isEmpty ? target : target.appendingPathComponent(path)
+            copyfile(from.path, to.path, nil, copyfile_flags_t(COPYFILE_METADATA))
         }
     }
 

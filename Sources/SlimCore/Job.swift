@@ -79,6 +79,7 @@ public enum SlimError: Error, Equatable, Sendable {
     case passwordProtected
     case signedPDF
     case damaged
+    case cannotDownload
     case oldKeynote
     case notEnoughDiskSpace(needed: Int64)
     case cannotWrite(folder: URL)
@@ -94,6 +95,7 @@ public enum SlimError: Error, Equatable, Sendable {
         case .passwordProtected: return "This file is locked with a password."
         case .signedPDF: return "This PDF is digitally signed. Shrinking would break the signature."
         case .damaged: return "This file looks damaged and could not be read."
+        case .cannotDownload: return "This file is in the cloud and could not be downloaded. Check your internet connection."
         case .oldKeynote: return "Slim cannot read this Keynote file. Save it again in Keynote, then try once more."
         case .notEnoughDiskSpace(let needed): return "Not enough free disk space. About \(ByteFormat.string(needed)) is needed."
         case .cannotWrite: return "The copy could not be saved in this folder."
