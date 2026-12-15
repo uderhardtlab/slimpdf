@@ -579,6 +579,9 @@ independent review on 2026-12-15 and the fix pass after it.
 
 - Work happened on its own branch in the project folder, and Claude carried out
   the plan itself with one independent review at the end.
+- The finished work was moved onto the project's main line on 2026-12-15, after
+  you said the quality looks good, as announced beforehand. Nothing was sent
+  anywhere: the project has no online copy. Cost if wrong: none, it can be undone.
 - Tests use Swift Testing, because this Mac has no XCTest without accepting
   Xcode's licence with your password.
 - Slim has its own zip reader and writer, to keep order, dates and very large
