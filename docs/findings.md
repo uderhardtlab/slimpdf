@@ -442,3 +442,100 @@ uses is found and understood; otherwise it keeps the cap" (docs/design.md, secti
 Not learned, and so treated as "cannot tell": pictures used as a shape's or a table cell's
 fill, pictures inside text, action effects other than scale, move, rotate and opacity, and
 any deck whose index does not parse to the last byte.
+
+## Third acceptance run: Keynote layout (2026-12-15, Balanced, release build, branch `keynote-layout`)
+
+Run with `slim shrink --level balanced --out testdata/out5 <file>`, on the code that sizes
+Keynote media by how large the deck shows them (docs/design.md, section 17). Only the two
+Keynote decks were run. The PowerPoint and PDF test copies were no longer in `testdata`
+(Stefan had them moved to the Trash through the main session), so those runs were not
+repeated.
+
+| file | original | copy | saved | time | pictures made smaller | movies made smaller | before |
+|---|---|---|---|---|---|---|---|
+| MagNet_P5-2024_Uderhardt.key (single file) | 969 MB | 463 MB | 52.2 % | 125 s | 164 of 345 | 9 of 14 | 38 % |
+| 2023-01_MolMed-Seminar.key (folder form) | 946 MB | 479 MB | 49.4 % | 189 s | 119 of 236 | 27 of 38 | 38 % |
+
+Where the bytes went (MB, original to copy): MagNet pictures 312.7 to 118.6, movies 647.5
+to 335.7. MolMed pictures 109.0 to 55.1, movies 827.8 to 414.6.
+
+Against "Done means" of the task:
+
+1. **At least 50 percent: met for MagNet, missed for MolMed by 0.6 points.**
+   - With the layout alone MolMed reached 46 percent (512 MB). Two very grainy two-photon
+     movies (49 MB and 22 MB), now sized to a frame of about 640 pixels, failed the quality
+     check at both regular settings and stayed at full size. The finer third try
+     (design, section 17.7) brings them in at 55 and 48 percent of their size, under the
+     same check. That gives 49.4 percent.
+   - What is left in the MolMed copy is 87 percent movies. Eleven movies (130 MB) are
+     untouched because a copy at the same quality is not smaller: the largest, 44 MB,
+     comes out at 123 percent of its size even with 29 percent fewer pixels; two (31 MB
+     and 2 MB) fail the quality check; the others gain under 10 percent.
+   - Tried and not taken: the encoder's slowest mode (`-preset veryslow`). The two largest
+     movies came out 5 and 2 percent smaller, at three times the encode time and with a
+     slightly lower similarity score. That would lift MolMed by about one point.
+   - No quality limit, floor or cap was lowered.
+2. **Copies open in Keynote: met.** Keynote opened both originals and both copies and
+   exported each as slide pictures and as PDF, with no blocking alert: 24 slide pictures
+   and 56 PDF pages for MagNet, 37 and 37 for MolMed, the same counts for original and
+   copy. The single-file copy passes `unzip -t` and holds the same 578 entries as the
+   original. All four decks were byte-identical before and after Keynote had them open.
+3. **Slide by slide.** The numbers are lower than in the first run, and that is expected:
+   then almost no picture was resized, now 283 pictures are changed, most of them resized to
+   1.5 pixels per slide point.
+
+   | | pictures | byte-identical | lowest mean | lowest worst spot |
+   |---|---|---|---|---|
+   | MagNet, Keynote's slide pictures (1920x1080) | 24 | 0 | 0.9954 | 0.76 |
+   | MolMed, Keynote's slide pictures | 37 | 14 | 0.9897 | 0.49 |
+   | MagNet, PDF pages drawn 2880 wide | 56 | 9 | 0.9650 | 0.28 |
+   | MolMed, PDF pages drawn 2880 wide | 37 | 14 | 0.9931 | 0.48 |
+
+   The PDF pages are drawn at exactly the density the copies are sized for, so this is
+   the hardest look. The least alike spots were cut out of both and looked at enlarged:
+   - MagNet pages 4 and 16 (worst spot 0.28), a cyan fluorescence picture with a scale
+     bar: at 6x the finest dots are a touch softer; same structures, same brightness.
+   - MagNet page 15: a hard white-to-black edge inside a screenshot has a one-pixel grey
+     step at 6x.
+   - MagNet page 33 (lowest mean), six electron micrographs of 2048 pixels shown 441
+     points wide: the film grain has another pattern; the structures are the same.
+   - MolMed slide 22 (worst spot 0.49), a figure with labels 6 pixels high, cut from
+     1206 to 904 pixels: at normal size no difference was seen; at 5x the labels are a
+     touch softer.
+   - No picture is shifted: of the 83 resized pictures of MolMed, 81 sit within a quarter
+     pixel of the original resized the same way. The other two have transparency, which
+     fools that measure; laid on white and on black they match their originals (mean
+     difference under 1 of 255).
+   - **Limit to know.** A Full HD projector shows one pixel per slide point; the copies
+     carry 1.5. On a 4K or Retina screen a picture that had 2 or more pixels per point
+     in the original can look a touch softer next to it. This is the same trade the
+     PowerPoint copies make (220 ppi is 1.53 pixels per point). Gentle keeps 2.
+4. **Movies.**
+   - Colours as Apple's reader draws them
+     (`SLIM_CALIBRATE_MOVIES=<folder> swift test --filter printDrawnDifferenceForRealMovies`):
+     36 changed movies (9 MagNet, 27 MolMed), 36 the same, none different, none
+     undecided. Worst grid cell 7.80 (the movie with uneven frame timing, below), then
+     6.27 (the known one with a one-frame offset), all others at most 3.12. Largest
+     brightness shift 1.32. Limits 8 and 3.
+   - Every changed movie decodes to the end with no error the original does not have,
+     with the same number of shown frames and of sound tracks.
+   - Length: the same within 0.02 s for 34 of the 36. `media3-9322.mp4` is 0.026 s
+     shorter (its last frame is shown for 1/30 s instead of 1/15 s; this movie was
+     changed in the earlier runs too). `media13-9345.mp4` is 0.08 s longer (3.56 s to
+     3.63 s): its original shows the first frames 1/30 s apart and the rest 1/20 s
+     apart, and the copy shows all 73 frames 1/20 s apart. The movie step has always
+     treated such movies this way; this one is newly changed because it now plays in a
+     small frame. Not visible, noted in the design (section 16.7) with the fix that was
+     measured but not applied.
+5. **Zoomed and enlarged pictures keep their pixels.** Of the three pictures with a Scale
+   animation, one needs 1986x1356 and keeps 2072x1357; the other two need more pixels
+   than they have and are untouched. The picture drawn 8705 points wide behind a mask
+   is untouched.
+6. **Second run says "already small": met** for both copies (38 s and 63 s).
+7. **Tests:** 316 pass (274 before this work).
+8. **Stefan's own look: open.**
+
+To see what the layout says about a deck, or why a movie was shrunk or left alone:
+`SLIM_KEYNOTE_ROOT=<unpacked deck> SLIM_KEYNOTE_DATA=<its Data folder> swift test --filter printLayoutOfARealKeynoteDeck`
+and
+`SLIM_WHY_ROOT=<unpacked deck> SLIM_WHY_DATA=<its Data folder> swift test --filter printWhyEachMovieOfARealDeckIsShrunkOrLeftAlone`.

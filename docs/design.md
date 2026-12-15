@@ -628,6 +628,13 @@ None of these was fixed. Each is minor in effect.
 - No check for zip entries whose names differ only in upper and lower case.
 - A PNG's rotation note is not carried over; many large pictures decoded at once
   use much memory.
+- Found on 2026-12-15 (Keynote layout run): a movie whose frames are not evenly
+  spaced in time gets evenly spaced frames in the copy. Seen on one real movie
+  (73 frames, the first ones 1/30 s apart and the rest 1/20 s): the copy is 0.08 s
+  longer (3.56 s to 3.63 s). Same frames, same order, not visible, but it bends the
+  rule "never change duration". ffmpeg's `-enc_time_base demux` keeps the original
+  times exactly on that movie. Not changed here, because it alters every movie Slim
+  writes and the PowerPoint test decks were not at hand to check it against.
 - The same file dropped twice makes two copies; a tiny saving can read
   "saved 0 KB".
 - A leftover ".partial" file after a force-quit is never cleaned up.
@@ -734,3 +741,17 @@ If the first point fails, the whole deck is handled as before.
   one percent of the deck. Left as it is.
 - **Not done: anything that lowers a limit.** No quality limit, floor or cap was moved
   to reach the 50 percent goal.
+
+### 17.8 Result and what is open
+
+- MagNet: 52.2 percent smaller. MolMed: 49.4 percent, so 0.6 points under the goal.
+  Details and every check: `docs/findings.md`, "Third acceptance run".
+- MolMed is 87 percent movies. Eleven of them (130 MB) cannot be made smaller at the
+  same quality: a re-encode comes out larger or fails the check.
+- What a copy trades away at Balanced: pictures now carry 1.5 pixels per slide point,
+  as PowerPoint copies do. A Full HD projector shows 1 pixel per point, so nothing is
+  lost there. On a 4K or Retina screen a picture that had 2 or more pixels per point
+  can look a touch softer next to its original. Gentle keeps 2 pixels per point.
+- Open: Stefan's own look at the two copies. Merging into `main` and installing the
+  app wait for his OK.
+- Open: the uneven frame timing noted in section 16.7.
