@@ -171,10 +171,12 @@ Apple does not document this format, so version 1 is deliberately careful.
   without this, but warns less and saves cleanly with it). A media file whose
   checksum is not found exactly once in that list is left alone.
 - Media files are recognised by their content, not their extension.
-- Pictures (no per-picture shown size is known, so a cap on the longest side is used):
-  - JPEG: downscale to the cap, re-encode under the quality guard.
-  - PNG: stays PNG, downscale to the cap, lossless re-encode.
-  - TIFF: stays TIFF, downscale to the cap, rewritten with lossless compression.
+- Pictures are sized by how large the deck shows them, read from the deck's index
+  (section 17, added 2026-12-15). A picture whose uses cannot all be found with
+  certainty gets a cap on its longest side instead, as in version 1:
+  - JPEG: downscale, re-encode under the quality guard.
+  - PNG: stays PNG, downscale, lossless re-encode.
+  - TIFF: stays TIFF, downscale, rewritten with lossless compression.
   - The `-small-` thumbnail copies, HEIC, GIF, PDF, SVG and audio are left alone.
 - Movies: re-encode to H.264 with AAC sound, keeping the same container type and
   file name. Only movies in .mov, .mp4 and .m4v containers are touched. Movies
@@ -183,8 +185,9 @@ Apple does not document this format, so version 1 is deliberately careful.
   at these settings. See section 15.)
 - Both physical forms are supported: single zip file and folder package. The
   rebuilt file mirrors the original's layout, entry order and zip storage method.
-- Later improvement, not in version 1: decode the `.iwa` files to learn each
-  picture's shown size, and allow PNG or TIFF to become JPEG.
+- Done on 2026-12-15 (section 17): the `.iwa` files are read to learn each picture's
+  and movie's shown size. They are still never rewritten, apart from the checksums.
+- Later improvement, still open: allow PNG or TIFF to become JPEG.
 
 ### 8.3 PDF
 
@@ -236,7 +239,9 @@ Rules that apply at every level:
   is raised and it is tried again, a few times at most. If it still fails, the
   original bytes are kept.
 - **Quality guard for movies.** The same idea on sampled frames. One retry at
-  higher quality, then keep the original.
+  higher quality, then keep the original. Since 2026-12-15 there is one more, finer
+  retry when the second try failed the check at no more than half the original's
+  size (section 17.7). The check itself is unchanged.
 - **Skip rule.** A picture or movie is replaced only if the new version is at
   least 10 percent smaller. Otherwise its original bytes are kept. This also
   stops repeated runs from degrading a file that was already shrunk.
@@ -630,8 +635,10 @@ None of these was fixed. Each is minor in effect.
 
 ## 17. Keynote layout: sizing pictures and movies by how large they are shown (2026-12-15)
 
-Status: design note for the build on branch `keynote-layout`. Feasibility test S5 passed
-(`docs/findings.md`, "S5"). This replaces "no per-picture shown size is known" in section 8.2.
+Status: built on branch `keynote-layout`, not yet merged into `main` and not in the
+installed app. Feasibility test S5 passed (`docs/findings.md`, "S5"); the result on the
+real decks is in `docs/findings.md`, "Third acceptance run". This replaces "no per-picture
+shown size is known" in section 8.2.
 
 ### 17.1 Intent
 
@@ -696,7 +703,10 @@ If the first point fails, the whole deck is handled as before.
 - `KeynoteLayout`: records to "shown size in points" per media file, and needed pixels
   per level.
 - `KeynoteHandler`: asks the layout first, falls back to the cap.
-- Tests are written first, on index files the tests build themselves.
+- Tests are written first, on index files the tests build themselves
+  (`KeynoteLayoutTests`, `KeynoteLayoutFixture`).
+- Two prints for real decks, both off unless asked for (`CalibrationTests`): what the
+  layout says about every media file, and which step decides for every movie.
 
 ### 17.6 Calls made by Claude here
 
@@ -707,3 +717,20 @@ If the first point fails, the whole deck is handled as before.
 - Type 5 is the only accepted top of a parent chain, because it is the only one seen.
 - Keynote's record of a picture's pixel size stays untouched. S5 found that Keynote's
   own "Reduce File Size" leaves it untouched too.
+
+### 17.7 What changed while building
+
+- **One more, finer try for movies.** Sized to a small frame, two very grainy microscope
+  movies in the MolMed deck (49 MB and 22 MB) failed the quality check at both regular
+  settings, at 39 and 32 percent of their size, so they were left alone at full size.
+  At the next finer setting they pass the same check at 55 and 48 percent. Rule: when
+  the second try fails the check at no more than half the original's bytes, one third
+  try is made, three steps finer. The check, its limits and the 10 percent rule are
+  unchanged. This applies to PowerPoint movies too. Cost: one more encode for such a
+  movie.
+- **Not done: a slower encoder mode.** `-preset veryslow` instead of `slow` made the two
+  largest MolMed movies 2 to 5 percent smaller at three times the encode time, with a
+  slightly lower similarity score. That is a trade of Stefan's waiting time for about
+  one percent of the deck. Left as it is.
+- **Not done: anything that lowers a limit.** No quality limit, floor or cap was moved
+  to reach the 50 percent goal.

@@ -189,7 +189,8 @@ enum Movies {
     }
 
     @Test func testGuardFailureRetriesOnceThenKeepsOriginal() throws {
-        let url = Movies.make(t.url.appendingPathComponent("a.avi"), seconds: 1, size: "320x240", video: ["-c:v", "mpeg4", "-q:v", "2"])
+        // Already H.264: the second try is nowhere near half the size, so a finer third one could not pay off.
+        let url = Movies.make(t.url.appendingPathComponent("a.mp4"), seconds: 1, size: "320x240", video: ["-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p"])
         let work = t.sub("work")
         var crfs: [String] = []
         let out = try MovieShrinker.shrink(url, target: .powerpoint, level: .balanced, tools: tools, into: work, isCancelled: { false },
@@ -201,6 +202,34 @@ enum Movies {
         #expect(out == nil)
         #expect(crfs == ["slim crf 21", "slim crf 18"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: work.path).isEmpty)
+    }
+
+    @Test func testAFailedTryUnderHalfTheSizeLeavesRoomForOneFinerTry() throws {
+        // A heavy source made much smaller: the second try fails the check at a fraction of the size.
+        let url = Movies.make(t.url.appendingPathComponent("a.avi"), seconds: 1, size: "640x480", video: ["-c:v", "mpeg4", "-q:v", "2"])
+        let work = t.sub("work")
+        var crfs: [String] = []
+        let out = try MovieShrinker.shrink(url, target: .powerpoint, level: .balanced, tools: tools, into: work, shown: CGSize(width: 320, height: 240),
+                                           isCancelled: { false }, score: { encoded, _, _, _ in
+            let a = try ProcessRunner.check(Movies.tools.ffprobe, ["-v", "error", "-show_entries", "format_tags=comment", "-of", "csv=p=0", encoded.path])
+            crfs.append(String(decoding: a, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+            return MovieScore(mean: 0.5, p5: 0.4)
+        })
+        #expect(out == nil, "three tries at most")
+        #expect(crfs == ["slim crf 21", "slim crf 18", "slim crf 15"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: work.path).isEmpty)
+    }
+
+    @Test func testAFinerThirdTryThatPassesIsKept() throws {
+        let url = Movies.make(t.url.appendingPathComponent("a.avi"), seconds: 1, size: "640x480", video: ["-c:v", "mpeg4", "-q:v", "2"])
+        var calls = 0
+        let out = try #require(try MovieShrinker.shrink(url, target: .powerpoint, level: .balanced, tools: tools, into: t.sub("work"),
+                                                        shown: CGSize(width: 320, height: 240), isCancelled: { false },
+                                                        score: { _, _, _, _ in calls += 1; return calls < 3 ? MovieScore(mean: 0.5, p5: 0.4) : MovieScore(mean: 0.99, p5: 0.99) },
+                                                        drawn: { _, _, _, _ in nil }))
+        #expect(calls == 3)
+        let mark = try ProcessRunner.check(tools.ffprobe, ["-v", "error", "-show_entries", "format_tags=comment", "-of", "csv=p=0", out.path])
+        #expect(String(decoding: mark, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "slim crf 15")
     }
 
     @Test func testGuardPassOnRetryKeepsTheRetry() throws {

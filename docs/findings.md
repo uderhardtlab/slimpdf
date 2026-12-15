@@ -324,3 +324,121 @@ a movie filmed upright on a phone stays upright and undistorted; a movie with no
 pixels keeps its shape; an interlaced movie is left alone; an HEVC movie with
 transparency is left alone.
 
+
+## S5: the Keynote slide layout can be read (2026-12-15)
+
+Question: can Slim learn from a Keynote deck how large each picture and movie is shown, with
+enough certainty to size them by it? Result: **pass**, on both real decks
+(`MagNet_P5-2024_Uderhardt.key`, single file; `2023-01_MolMed-Seminar.key`, folder form).
+Only copies of the index files were read. Scripts are in `spikes/s5/`. Numbers below are
+given as MagNet / MolMed.
+
+**How the index is built**
+
+- An `.iwa` file, once its Snappy chunks are decoded and joined (S1), is a row of archives:
+  a length, a header, then one payload per message the header lists. Everything is protobuf.
+  Header: field 1 the archive's id, field 2 one entry per message, field 3 a "merge" flag.
+  Entry: field 1 the record type, field 3 the payload length, field 5 the ids of other records
+  it points at, field 6 the ids of the media files it uses.
+- All 85 / 73 index files parse to the last byte: 7753 / 7445 records, no id used twice.
+- `Index/Metadata.iwa` holds one record of type 11006 with one entry per media file (field 4):
+  field 1 the media id, 2 the SHA-1, 3 the preferred name, 4 the file name in `Data/`, 18 the
+  size in bytes. 497 / 390 entries; 10 / 8 of them name files that are not in the deck.
+- Every media id is used by at least one record, and no record uses an id that is not listed.
+
+**Who uses media**
+
+Only five record types carry media ids:
+
+| type | what it is | records |
+|---|---|---|
+| 3005 | picture on a slide | 226 / 169 |
+| 3007 | movie on a slide | 14 / 49 |
+| 4 | slide entry in the navigator (its thumbnail) | 78 / 66 |
+| 10 | theme | 1 / 1 |
+| 2023 | list style (picture bullets) | 3 / 1 |
+
+For pictures and movies the ids in the record header are exactly the ids found in the
+record's own reference fields (0 differences). A picture record points at its picture
+(field 11), its small copy (12) and, when adjusted, further versions (14 to 17). A movie
+record points at the movie (14) and its poster picture (15).
+
+**Sizes**
+
+- A picture or movie record starts with a "drawable" (field 1): geometry (field 1: position,
+  size as two floats in points, flags, angle) and the id of its parent (field 2).
+- The slide size is in the show record (type 2, field 4): 1920 x 1080 points in both decks.
+- Parents are groups (type 3008) and, at the top, a slide (type 5; template slides are type 5
+  too). Seen chains: straight on a slide 146 / 138, one group 47 / 45, two 35 / 28, three
+  12 / 3, four 0 / 4. Nothing else was ever a parent.
+- **Masked (cropped) pictures.** The mask is a record of its own (type 3006) whose parent is
+  the picture; the picture points at it in field 5. The picture's geometry is the size of
+  the *whole* picture: for all 54 / 49 masked pictures the geometry has the same proportions
+  as the file. One picture is drawn 8705 x 7464 points (4.5 slides wide) behind a small
+  mask. It needs every pixel it has, and the reading says so.
+- **Stretched pictures.** 8 unmasked pictures in MagNet are drawn with other proportions than
+  the file (up to 30 percent). Slim's sizing covers the larger of the two ratios, which is
+  enough whichever way Keynote fits the picture into its box.
+- **Keynote's own record of the pixel size** (field 9) matches the file for all unmasked
+  pictures (172 / 119; one placeholder picture in MolMed records no size). For 8 / 7 masked
+  pictures it differs from the file (for example 7680 x 4320 recorded, 2598 x 1462 in the
+  file): Keynote's own "Reduce File Size" made the file smaller and left the record alone.
+  Slim leaves it alone too.
+- **Groups do not stretch their children.** A group record holds only its own drawable and
+  the list of children. Its stored size is often not the box around its children (16 / 9
+  picture-only groups differ, one by a factor of 5.9), so two readings were tested against
+  Keynote's own export: child sizes as stored, or stretched to the group's size. As stored
+  matches (correlation 0.85 to 0.90); stretched does not (0.10 to 0.17).
+
+**Checked against what Keynote draws**
+
+`spikes/s5/verify_geometry.py` takes each picture, places it where the reading says (sum of
+the positions up the parent chain, cut by its mask), and compares that region with the pages
+of Keynote's own PDF export from the first acceptance run (2880 pixels wide, all slides).
+It then tries the same picture 8 to 18 percent larger or smaller and shifted by 4 percent.
+
+| | MagNet | MolMed |
+|---|---|---|
+| pictures compared | 188 | 132 |
+| clearly visible in the export | 160 | 96 |
+| the size and place as read match best | 151 | 94 |
+| inside groups: as read matches best | 64 of 65 | 43 of 45 |
+| masked: as read matches best | 30 of 31 | 25 of 26 |
+
+Four of the 11 cases where a variant scored better were looked at side by side: each
+picture sits exactly where and as large as read; a white frame line around it makes the
+slightly smaller variant score higher. Pictures that are not clearly visible lie under
+another picture or a movie poster, or are recoloured. Rotated and flipped pictures (26 / 18)
+were left out of this check; turning a picture does not change how many pixels it needs.
+
+**Animations**
+
+Each animation is a record of type 8: field 1 the drawable it acts on, field 4 its settings,
+in there field 18 with the kind ("In", "Out", "Action") and the effect's name.
+
+- Kinds and effects seen: In and Out with `apple:wipe`, `dissolve`, `appear`, `bc-appear`,
+  `movie-start`, `zoom`, `pop`, `move in`, `wipe-iris`, `3D-cube`, `dissolve character`,
+  `com.apple.iWork.Keynote.Blur`; Action with `apple:action-scale` (3 / 0),
+  `apple:action-motion-path` (2 / 0), `apple:action-rotation` (0 / 1).
+- A Scale action stores its factor as a double in field 11 of the settings: 2.0, 2.057 and
+  3.829 in MagNet. No other animation has that field.
+- 2 / 25 animation records carry a second message, a patch that renames the effect
+  `apple:bc-appear` to `apple:appear`. The archive header then has the merge flag, and the
+  patch message has header fields 7, 8, 9 and 11. All of them act on text boxes. Slim does
+  not apply patches; a record with one counts as "cannot tell".
+
+**What this means for sizing**
+
+- At Balanced one point is 1.5 pixels (2880 over the slide's 1920).
+- Media whose every use is a picture or movie record with a readable size and parents:
+  281 files, 958 MB / 213 files, 935 MB. Without (thumbnails of slides, theme pictures,
+  bullets): 78 files, 1.8 MB / 61 files, 1.3 MB. Those keep the cap.
+- The Swift reader in the app gives the same sizes as the spike scripts on both decks
+  (`SLIM_KEYNOTE_ROOT=<unpacked deck> SLIM_KEYNOTE_DATA=<its Data folder> swift test --filter printLayoutOfARealKeynoteDeck`).
+
+**Decision (ruling):** build it, with the rule "a file is sized only if every one of its
+uses is found and understood; otherwise it keeps the cap" (docs/design.md, section 17).
+
+Not learned, and so treated as "cannot tell": pictures used as a shape's or a table cell's
+fill, pictures inside text, action effects other than scale, move, rotate and opacity, and
+any deck whose index does not parse to the last byte.

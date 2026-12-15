@@ -105,6 +105,58 @@ import Testing
         print("CAL pictures and movies with a size: \(sizedCount) (\(ByteFormat.string(sized))), without: \(unsizedCount) (\(ByteFormat.string(unsized)))")
     }
 
+    /// SLIM_WHY_ROOT=<unpacked deck: the folder that holds Index/> SLIM_WHY_DATA=<its Data folder> [SLIM_WHY_ONLY=<part of a name>,...] [SLIM_WHY_CRFS=21,18,15]:
+    /// walk each movie through the steps of `MovieShrinker.shrink` and print which one decides (docs/findings.md, "Keynote layout").
+    @Test func printWhyEachMovieOfARealDeckIsShrunkOrLeftAlone() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["SLIM_WHY_ROOT"], let dataPath = env["SLIM_WHY_DATA"] else { return }
+        let layout = KeynoteLayout.read(indexRoot: URL(fileURLWithPath: root))
+        let only = (env["SLIM_WHY_ONLY"] ?? "").split(separator: ",").map(String.init)
+        // SLIM_WHY_CRFS=21,18,15: try these encoder settings instead of the level's own steps, and print each try.
+        let crfs = env["SLIM_WHY_CRFS"].map { $0.split(separator: ",").compactMap { Int($0) } }
+        let level = Level.balanced, tools = try Tools.locate()
+        let work = TempDir("why")
+        for name in try FileManager.default.contentsOfDirectory(atPath: dataPath).sorted() where only.isEmpty || only.contains(where: { name.contains($0) }) {
+            let url = URL(fileURLWithPath: dataPath).appendingPathComponent(name)
+            guard MediaSniffer.type(of: url) == .movie, let digest = KeynoteHandler.sha1(of: url) else { continue }
+            func say(_ text: String) { print("CAL \(name.prefix(34).padding(toLength: 34, withPad: " ", startingAt: 0)) \(text)") }
+            guard let p = try? MovieShrinker.probe(url, tools: tools) else { say("unreadable"); continue }
+            let shown = layout?.neededPixels(name, digest: digest, longEdge: level.settings.keynoteLongEdge)
+            let size = MovieShrinker.targetSize(p, level: level, shown: shown)
+            let bpp = Double(p.bitRate) / (Double(p.width * p.height) * max(p.fps, 1))
+            let head = "\(ByteFormat.string(self.size(url))) \(p.codec) \(p.width)x\(p.height) \(String(format: "%.0f fps %.1f s %.3f bits/pixel", p.fps, p.duration, bpp)), frame \(shown.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unknown") → \(size.w)x\(size.h)"
+            guard MovieShrinker.shouldAttempt(p, target: .keynote(container: "mp4"), level: level, shown: shown) else {
+                say(head + ": not tried (\(p.madeBySlim ? "made by Slim" : p.hasAlpha ? "transparency" : p.interlaced ? "interlaced" : "already lean"))"); continue
+            }
+            var verdict = "quality check failed on every try"
+            var steps = crfs ?? MovieShrinker.qualitySteps(level)
+            let regular = steps.count
+            var next = 0
+            while next < steps.count {
+                let crf = steps[next]
+                next += 1
+                let out = work.url.appendingPathComponent("\(UUID().uuidString).mp4")
+                defer { try? FileManager.default.removeItem(at: out) }
+                let run = try ProcessRunner.run(tools.ffmpeg, MovieShrinker.arguments(input: url, output: out, probe: p, target: .keynote(container: "mp4"), crf: crf, size: size))
+                guard run.status == 0 else { verdict = "ffmpeg failed"; break }
+                guard let s = try? MovieShrinker.score(encoded: out, source: url, size: size, tools: tools, isRGB: p.isRGB, isCancelled: { false }) else { verdict = "cannot score"; break }
+                let ratio = Double(self.size(out)) / Double(max(1, self.size(url)))
+                let scored = String(format: "crf %d: mean %.4f p5 %.4f, %.0f %% of the size", crf, s.mean, s.p5, ratio * 100)
+                guard MovieShrinker.passes(s, level) else {
+                    verdict = "quality check failed on every try [last: \(scored)]"
+                    if crfs != nil { say("   " + scored) } else if next == regular, ratio <= MovieShrinker.roomForAFinerTry { steps.append(crf - 3) }
+                    continue
+                }
+                let apart = MovieShrinker.drawnDifference(source: url, encoded: out, probe: p, size: size, tools: tools)
+                let drawn = apart.map { String(format: "drawn cell %.2f tone %.2f", $0.worstCell, $0.toneShift) } ?? "drawn: cannot tell"
+                if let apart, !apart.isSame { verdict = "drawn differently [\(scored), \(drawn)]"; break }
+                verdict = (ratio <= 0.9 ? "SHRUNK" : "not 10 % smaller") + " [\(scored), \(drawn)]"
+                break
+            }
+            say(head + ": " + verdict)
+        }
+    }
+
     /// SLIM_TRY_FILE=<deck or pdf> SLIM_TRY_OUT=<folder> [SLIM_TRY_LEVEL=balanced]: run the real handler and print what it did.
     @Test func tryARealFile() throws {
         guard let path = ProcessInfo.processInfo.environment["SLIM_TRY_FILE"], let outDir = ProcessInfo.processInfo.environment["SLIM_TRY_OUT"] else { return }

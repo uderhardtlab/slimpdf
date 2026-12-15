@@ -319,8 +319,15 @@ public enum MovieShrinker {
 
     typealias Scorer = (_ encoded: URL, _ source: URL, _ probe: MovieProbe, _ size: (w: Int, h: Int)) throws -> MovieScore
 
+    /// The encoder settings (CRF, lower is finer) tried in turn until one passes the quality check.
+    static func qualitySteps(_ level: Level) -> [Int] { [level.settings.crfH264, level.settings.crfH264 - 3] }
+    /// One more, finer try is made when the last regular try failed the quality check at no more than this share of
+    /// the original's bytes: the next step is about 1.5 times as large, so it can still be a real gain.
+    /// Seen with grainy microscope movies played in a small frame (docs/findings.md, "Keynote layout").
+    static let roomForAFinerTry = 0.5
+
     /// Re-encodes one movie into `folder`. nil means "leave it alone": not a readable movie, transparency,
-    /// several picture tracks, HDR, already efficient, the quality check failed twice, drawn in other colours
+    /// several picture tracks, HDR, already efficient, the quality check failed on every try, drawn in other colours
     /// than the original, or not at least 10 percent smaller.
     /// Throws only `.cancelled`.
     public static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL, shown: CGSize? = nil,
@@ -337,8 +344,12 @@ public enum MovieShrinker {
         var keep = false
         defer { if !keep { try? FileManager.default.removeItem(at: out) } }
 
-        for attempt in 0..<2 {
-            let crf = level.settings.crfH264 - 3 * attempt
+        var steps = qualitySteps(level)
+        let regular = steps.count
+        var next = 0
+        while next < steps.count {
+            let crf = steps[next]
+            next += 1
             try? FileManager.default.removeItem(at: out)
             let run = try ProcessRunner.run(tools.ffmpeg, arguments(input: url, output: out, probe: p, target: target, crf: crf, size: size),
                                             isCancelled: isCancelled)
@@ -348,11 +359,15 @@ public enum MovieShrinker {
                 s = try score?(out, url, p, size)
                     ?? Self.score(encoded: out, source: url, size: size, tools: tools, isRGB: p.isRGB, isCancelled: isCancelled)
             } catch SlimError.cancelled { throw SlimError.cancelled } catch { return nil }
-            guard passes(s, level) else { continue }
+            let newBytes = (try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int) ?? Int.max
+            guard passes(s, level) else {
+                // Not good enough, yet far smaller than the original: the same check gets one finer try.
+                if next == regular, Double(newBytes) <= roomForAFinerTry * Double(sourceBytes) { steps.append(crf - 3) }
+                continue
+            }
             // Drawn in other colours or brightness than the original: no setting of ours mends that, so leave the movie alone.
             let apart = drawn != nil ? drawn!(url, out, p, size) : drawnDifference(source: url, encoded: out, probe: p, size: size, tools: tools)
             if let apart, !apart.isSame { return nil }
-            let newBytes = (try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int) ?? Int.max
             guard Double(newBytes) <= 0.9 * Double(sourceBytes) else { return nil }
             keep = true
             return out
