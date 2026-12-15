@@ -107,7 +107,7 @@ public enum PPTXGeometry {
                        inner.width > 0, inner.height > 0 {
                         cx *= ext.width / inner.width; cy *= ext.height / inner.height
                     }
-                    collect(props, size: nil, sx: sx, sy: sy, zoom: z)       // a picture fill on the group itself
+                    collect(props, size: nil, own: nil, sx: sx, sy: sy, zoom: z)       // a picture fill on the group itself
                 }
                 for c in elements(e) where c.localName != "grpSpPr" { visit(c, sx: cx, sy: cy, zoom: z) }
             case "pic", "sp", "cxnSp", "graphicFrame":
@@ -115,35 +115,49 @@ public enum PPTXGeometry {
                 let xfrm = e.localName == "graphicFrame" ? child(e, "xfrm") : child(e, "spPr").flatMap { child($0, "xfrm") }
                 var shown = size(xfrm.flatMap { child($0, "ext") }).map { CGSize(width: $0.width * sx * z, height: $0.height * sy * z) }
                 if fullScreen.contains(shapeID(e)) { shown = nil }        // plays over the whole slide
-                collect(e, size: shown, sx: sx, sy: sy, zoom: z)
+                // The shape's own picture fill may show only part of the picture, or draw it larger than the frame.
+                // Everything in the shape is cut the same way: PowerPoint crops a movie like its poster.
+                let own = e.localName == "pic" ? child(e, "blipFill") : child(e, "spPr").flatMap { child($0, "blipFill") }
+                if let own, let frame = shown { shown = needed(frame, own) }
+                collect(e, size: shown, own: own, sx: sx, sy: sy, zoom: z)
             case "bg":
-                collect(e, size: nil, sx: sx, sy: sy, zoom: zoom)             // a background covers the slide
+                collect(e, size: nil, own: nil, sx: sx, sy: sy, zoom: zoom)             // a background covers the slide
             default:
                 for c in elements(e) { visit(c, sx: sx, sy: sy, zoom: zoom) }
             }
         }
 
         /// Records every media reference under `node` at `size`. Nested shapes are measured on their own.
-        private func collect(_ node: XMLElement, size: CGSize?, sx: Double, sy: Double, zoom: Double) {
+        /// `own` is the shape's own picture fill, which `size` already allows for.
+        private func collect(_ node: XMLElement, size: CGSize?, own: XMLElement?, sx: Double, sy: Double, zoom: Double) {
             note(node, size)
             for c in elements(node) {
                 if Self.shapes.contains(c.localName ?? "") { visit(c, sx: sx, sy: sy, zoom: zoom) }
-                else if c.localName == "blipFill" { fill(c, size) }
-                else { collect(c, size: size, sx: sx, sy: sy, zoom: zoom) }
+                else if c.localName == "blipFill" {
+                    let need = c === own ? size : size.flatMap { needed($0, c) }
+                    func all(_ e: XMLElement) { note(e, need); for x in elements(e) { all(x) } }
+                    all(c)
+                }
+                else { collect(c, size: size, own: own, sx: sx, sy: sy, zoom: zoom) }
             }
         }
 
-        /// A picture fill: the picture may be cropped, which means more of it is needed than the frame shows.
-        private func fill(_ fill: XMLElement, _ size: CGSize?) {
-            var need = size
-            if child(fill, "tile") != nil { need = nil }        // repeated at its own size: cannot tell
-            if let crop = child(fill, "srcRect"), let s = need {
-                func part(_ name: String) -> Double { (Double(crop.attribute(forName: name)?.stringValue ?? "") ?? 0) / 100_000 }
-                need = CGSize(width: s.width / max(0.05, 1 - part("l") - part("r")),
-                              height: s.height / max(0.05, 1 - part("t") - part("b")))
+        /// How much of a picture a fill takes to cover `frame`. More than the frame when the picture is cropped
+        /// (only part of it is shown) or drawn beyond the frame (negative insets). nil: cannot tell.
+        private func needed(_ frame: CGSize, _ fill: XMLElement) -> CGSize? {
+            if child(fill, "tile") != nil { return nil }        // repeated at its own size
+            func part(_ e: XMLElement, _ name: String) -> Double { (Double(e.attribute(forName: name)?.stringValue ?? "") ?? 0) / 100_000 }
+            var w = frame.width, h = frame.height
+            if let rect = child(fill, "stretch").flatMap({ child($0, "fillRect") }) {
+                // Drawn smaller than the frame would take less; the frame's size is kept to stay on the safe side.
+                w *= max(1, 1 - part(rect, "l") - part(rect, "r"))
+                h *= max(1, 1 - part(rect, "t") - part(rect, "b"))
             }
-            func all(_ e: XMLElement) { note(e, need); for c in elements(e) { all(c) } }
-            all(fill)
+            if let crop = child(fill, "srcRect") {
+                w /= max(0.05, 1 - part(crop, "l") - part(crop, "r"))
+                h /= max(0.05, 1 - part(crop, "t") - part(crop, "b"))
+            }
+            return CGSize(width: w, height: h)
         }
 
         /// Any attribute whose value is one of this part's media relationship ids counts as a use.

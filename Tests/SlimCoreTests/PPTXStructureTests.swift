@@ -160,6 +160,48 @@ import Testing
         #expect(try need(f, "ppt/media/media1.mp4") == CGSize(width: 440, height: 220))
     }
 
+    @Test func testCroppedMovieNeedsAsMuchAsItsCroppedPoster() throws {
+        // PowerPoint crops a movie like its poster. Half of it shown in a 2 x 1 inch frame takes 4 x 1 inches of movie.
+        let f = PPTXFixture()
+        f.write("ppt/media/image1.png", Data([1]))
+        f.write("ppt/media/media1.mp4", Data([1]))
+        let video = #"<a:videoFile r:link="rId8"/><p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" r:embed="rId9"/></p:ext></p:extLst>"#
+        f.addPart("ppt/slides/slide1.xml",
+                  shapes: PPTXFixture.pic(cx: 1_828_800, cy: 914_400, crop: #"<a:srcRect l="25000" r="25000"/>"#, extra: video), rels: [
+            ("rId1", PPTXFixture.imageType, "../media/image1.png", false),
+            ("rId8", PPTXFixture.videoType, "../media/media1.mp4", false),
+            ("rId9", PPTXFixture.mediaType, "../media/media1.mp4", false)])
+        #expect(try need(f, "ppt/media/media1.mp4") == CGSize(width: 880, height: 220))
+        // The poster's own crop counts once, not twice.
+        #expect(try need(f) == CGSize(width: 880, height: 220))
+    }
+
+    @Test func testPictureDrawnLargerThanItsFrameNeedsMore() throws {
+        // Negative insets draw the picture beyond the frame; the overhang is cut off.
+        func one(crop: String = "", stretch: String) throws -> CGSize {
+            let f = PPTXFixture()
+            f.write("ppt/media/image1.png", Data([1]))
+            f.addSlide(shapes: PPTXFixture.pic(cx: 914_400, cy: 914_400, crop: crop, stretch: stretch), images: ["rId1": "image1.png"])
+            return try need(f)
+        }
+        #expect(try one(stretch: #"<a:fillRect l="-50000" r="-50000" t="-25000"/>"#) == CGSize(width: 440, height: 275))
+        // Drawn smaller than the frame: the frame's size is kept, never less.
+        #expect(try one(stretch: #"<a:fillRect l="25000" r="25000"/>"#) == CGSize(width: 220, height: 220))
+        // Cropped and drawn larger: both count.
+        #expect(try one(crop: #"<a:srcRect l="50000"/>"#, stretch: #"<a:fillRect l="-100000"/>"#) == CGSize(width: 880, height: 220))
+    }
+
+    @Test func testMovieInAFrameDrawnLargerNeedsMore() throws {
+        let f = PPTXFixture()
+        f.write("ppt/media/image1.png", Data([1]))
+        f.write("ppt/media/media1.mp4", Data([1]))
+        f.addPart("ppt/slides/slide1.xml",
+                  shapes: PPTXFixture.pic(cx: 914_400, cy: 914_400, stretch: #"<a:fillRect t="-50000" b="-50000"/>"#, extra: #"<a:videoFile r:link="rId8"/>"#), rels: [
+            ("rId1", PPTXFixture.imageType, "../media/image1.png", false),
+            ("rId8", PPTXFixture.videoType, "../media/media1.mp4", false)])
+        #expect(try need(f, "ppt/media/media1.mp4") == CGSize(width: 220, height: 440))
+    }
+
     @Test func testExternalLinksAreIgnored() throws {
         let f = PPTXFixture()
         f.write("ppt/media/image1.png", Data([1]))

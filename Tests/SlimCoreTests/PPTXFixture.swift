@@ -49,8 +49,8 @@ final class PPTXFixture {
                 rels: images.sorted { $0.key < $1.key }.map { ($0.key, Self.imageType, "../media/\($0.value)", false) })
     }
 
-    static func pic(id: Int = 2, rId: String = "rId1", cx: Int, cy: Int, crop: String = "", extra: String = "") -> String {
-        #"<p:pic><p:nvPicPr><p:cNvPr id="\#(id)" name="P"/><p:cNvPicPr/><p:nvPr>\#(extra)</p:nvPr></p:nvPicPr><p:blipFill><a:blip r:embed="\#(rId)"/>\#(crop)<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="\#(cx)" cy="\#(cy)"/></a:xfrm></p:spPr></p:pic>"#
+    static func pic(id: Int = 2, rId: String = "rId1", cx: Int, cy: Int, crop: String = "", stretch: String = "<a:fillRect/>", extra: String = "") -> String {
+        #"<p:pic><p:nvPicPr><p:cNvPr id="\#(id)" name="P"/><p:cNvPicPr/><p:nvPr>\#(extra)</p:nvPr></p:nvPicPr><p:blipFill><a:blip r:embed="\#(rId)"/>\#(crop)<a:stretch>\#(stretch)</a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="\#(cx)" cy="\#(cy)"/></a:xfrm></p:spPr></p:pic>"#
     }
 
     static func group(id: Int = 50, ext: (Int, Int), chExt: (Int, Int), _ children: String) -> String {
