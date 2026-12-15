@@ -363,3 +363,95 @@ import Testing
         #expect(KeynoteLayout.read(indexRoot: t.sub("empty")) == nil)
     }
 }
+
+/// The handler with a readable slide layout: media are sized by how large they are shown.
+@Suite struct KeynoteLayoutHandlerTests {
+    static let both = [ShrunkLayoutKeynote.single, ShrunkLayoutKeynote.folder]
+
+    @Test(arguments: both) func testPictureIsSizedToItsPlaceOnTheSlide(_ k: ShrunkLayoutKeynote) {
+        // 400 x 300 points at 1.5 pixels per point. The long-side cap alone would have kept 2880 pixels.
+        #expect(k.pixels("Data/big-1.jpg") == [600, 450])
+        #expect(k.data("Data/big-1.jpg").count < k.original("Data/big-1.jpg").count / 10)
+    }
+
+    @Test(arguments: both) func testPictureUsedTwiceIsSizedForItsLargestUse(_ k: ShrunkLayoutKeynote) {
+        #expect(k.pixels("Data/twice-2.jpg") == [1500, 1000])
+    }
+
+    @Test(arguments: both) func testScaleActionKeepsThePixelsItNeeds(_ k: ShrunkLayoutKeynote) {
+        // 240 x 180 points, enlarged two times by a Scale action: 480 x 360 points, 720 x 540 pixels.
+        #expect(k.pixels("Data/grow-3.jpg") == [720, 540])
+    }
+
+    @Test(arguments: both) func testPictureWithAUseSlimCannotReadKeepsTheCap(_ k: ShrunkLayoutKeynote) {
+        #expect(k.pixels("Data/fill-4.jpg") == [2880, 2160])
+    }
+
+    @Test(arguments: both) func testTIFFIsSizedAndStaysTIFF(_ k: ShrunkLayoutKeynote) {
+        #expect(MediaSniffer.type(ofHeader: [UInt8](k.data("Data/scan-5.tif").prefix(32))) == .tiff)
+        #expect(k.pixels("Data/scan-5.tif") == [1200, 960])
+    }
+
+    @Test(arguments: both) func testMovieIsSizedToItsFrameButNotBelowTheFloor(_ k: ShrunkLayoutKeynote) throws {
+        // Shown at 300 x 169 pixels; a movie never goes below 640 on its long side.
+        let p = try MovieShrinker.probe(k.unpacked.appendingPathComponent("Data/film-6.mov"), tools: Movies.tools)
+        #expect(p.codec == "h264" && p.width == 640 && p.height == 360)
+        #expect(String(decoding: k.data("Data/film-6.mov").prefix(12).suffix(4), as: UTF8.self) == "qt  ")
+    }
+
+    @Test(arguments: both) func testPosterIsSizedLikeItsMovieAndStaysPNG(_ k: ShrunkLayoutKeynote) {
+        #expect(MediaSniffer.type(ofHeader: [UInt8](k.data("Data/poster-7.png").prefix(32))) == .png)
+        let px = k.pixels("Data/poster-7.png")
+        #expect(px.count == 2 && (300...302).contains(px[0]) && (169...170).contains(px[1]))
+    }
+
+    @Test(arguments: both) func testThumbnailAndLeanPictureAreUntouched(_ k: ShrunkLayoutKeynote) {
+        #expect(k.data("Data/big-small-8.jpg") == k.original("Data/big-small-8.jpg"))
+        #expect(k.data("Data/lean-9.jpg") == k.original("Data/lean-9.jpg"))
+        #expect(k.report.items.first { $0.name == "lean-9.jpg" }?.action == .kept(reason: "no safe gain"))
+    }
+
+    @Test(arguments: both) func testIndexIsOnlyTouchedInTheChecksumList(_ k: ShrunkLayoutKeynote) throws {
+        for name in ["Index/Document.iwa", "Index/Slide-77.iwa", "Metadata/x.plist", "preview.jpg"] { #expect(k.data(name) == k.original(name), "\(name)") }
+        let list = try IWAPatcher(k.data("Index/Metadata.iwa"))
+        for name in ["Data/big-1.jpg", "Data/twice-2.jpg", "Data/grow-3.jpg", "Data/fill-4.jpg", "Data/scan-5.tif", "Data/film-6.mov", "Data/poster-7.png"] {
+            #expect(list.count(of: sha1(k.data(name))) == 1, "new checksum of \(name)")
+            #expect(list.count(of: try #require(k.fixture.digests[name])) == 0, "old checksum of \(name)")
+        }
+        #expect(list.raw.count == (try IWAPatcher(k.original("Index/Metadata.iwa"))).raw.count)
+    }
+
+    @Test(arguments: both) func testTheCopyStillCarriesAReadableLayout(_ k: ShrunkLayoutKeynote) throws {
+        // The copy's index must read like the original's, now with the new checksums.
+        let layout = try #require(KeynoteLayout.read(indexRoot: k.unpacked))
+        #expect(layout.shownPoints("big-1.jpg", digest: sha1(k.data("Data/big-1.jpg"))) == CGSize(width: 400, height: 300))
+        #expect(layout.shownPoints("big-1.jpg", digest: try #require(k.fixture.digests["Data/big-1.jpg"])) == nil)
+        #expect(layout.shownPoints("film-6.mov", digest: sha1(k.data("Data/film-6.mov"))) == CGSize(width: 200, height: 112.5))
+    }
+
+    @Test(arguments: both) func testNamesAndOriginalAreUnchanged(_ k: ShrunkLayoutKeynote) throws {
+        #expect(ShrunkKeynote.snapshot(k.fixture.input) == k.inputBefore)
+        if k.fixture.form == .singleFile {
+            #expect(try ZipArchive.list(k.output).map(\.name) == k.fixture.names)
+        } else {
+            #expect(Set(ShrunkKeynote.snapshot(k.output).keys) == Set(k.inputBefore.keys))
+        }
+    }
+
+    @Test(arguments: both) func testShrinkingTheCopyAgainChangesNothing(_ k: ShrunkLayoutKeynote) throws {
+        let second = try #require(k.second)
+        #expect(second.items.count == k.report.items.count)
+        for item in second.items { #expect(item.action != .shrunk, "\(item.name) was shrunk a second time") }
+    }
+
+    @Test func testAnUnreadableIndexFileMeansCapsOnlyAsBefore() throws {
+        let k = ShrunkLayoutKeynote.brokenIndex
+        #expect(k.pixels("Data/big-1.jpg") == [2880, 2160])
+        #expect(k.pixels("Data/twice-2.jpg") == [3000, 2000], "a cut under 10 percent is skipped")
+        #expect(k.pixels("Data/fill-4.jpg") == [2880, 2160])
+        #expect(k.pixels("Data/scan-5.tif") == [2000, 1600])
+        let p = try MovieShrinker.probe(k.unpacked.appendingPathComponent("Data/film-6.mov"), tools: Movies.tools)
+        #expect(p.width == 1280 && p.height == 720)
+        #expect(k.data("Index/Slide-77.iwa") == k.original("Index/Slide-77.iwa"))
+    }
+}

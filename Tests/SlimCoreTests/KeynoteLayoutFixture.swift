@@ -1,5 +1,8 @@
 import CoreGraphics
 import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
 @testable import SlimCore
 
 /// Writes protobuf bytes for the tests. Field numbers follow what S5 found in real decks (docs/findings.md).
@@ -178,4 +181,114 @@ final class LayoutDeck {
         try! iwaFile(archives.flatMap { $0 }).write(to: index.appendingPathComponent("Document.iwa"))
         try! iwaFile(metadataArchive).write(to: index.appendingPathComponent("Metadata.iwa"))
     }
+}
+
+/// A stand-in Keynote file with real media and a real, readable index: the slide layout says how large
+/// each picture and the movie are shown.
+final class LayoutKeynoteFixture {
+    let t = TempDir("keylayout")
+    let form: KeynoteForm
+    let input: URL
+    let source: URL
+    let names = ["Data/big-1.jpg", "Data/twice-2.jpg", "Data/grow-3.jpg", "Data/fill-4.jpg", "Data/scan-5.tif", "Data/film-6.mov", "Data/poster-7.png",
+                 "Data/big-small-8.jpg", "Data/lean-9.jpg", "Index/Document.iwa", "Index/Metadata.iwa", "Index/Slide-77.iwa", "Metadata/x.plist", "preview.jpg"]
+    var digests: [String: Data] = [:]
+
+    /// - Parameter brokenIndex: one index file is unreadable, so nothing about the layout is certain.
+    init(_ form: KeynoteForm, brokenIndex: Bool = false) {
+        self.form = form
+        source = t.sub("source")
+        let fm = FileManager.default
+        for d in ["Data", "Index", "Metadata"] { try! fm.createDirectory(at: source.appendingPathComponent(d), withIntermediateDirectories: true) }
+        let data = source.appendingPathComponent("Data")
+        let heavy: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.97]
+        Pictures.write([Pictures.image(.photo, 4000, 3000)], .jpeg, to: data.appendingPathComponent("big-1.jpg"), properties: heavy)
+        Pictures.write([Pictures.image(.photo, 3000, 2000)], .jpeg, to: data.appendingPathComponent("twice-2.jpg"), properties: heavy)
+        Pictures.write([Pictures.image(.photo, 3200, 2400)], .jpeg, to: data.appendingPathComponent("grow-3.jpg"), properties: heavy)
+        // Not the same bytes as big-1: Keynote knows a file by its checksum, and two files with one checksum are left alone.
+        Pictures.write([Pictures.image(.photo, 4400, 3300)], .jpeg, to: data.appendingPathComponent("fill-4.jpg"), properties: heavy)
+        Pictures.write([Pictures.image(.photo, 2000, 1600)], .tiff, to: data.appendingPathComponent("scan-5.tif"), properties: [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 1]])
+        Movies.make(data.appendingPathComponent("film-6.mov"), seconds: 1, size: "1280x720", video: ["-c:v", "prores_ks", "-profile:v", "2"])
+        Pictures.write([Pictures.image(.photo, 1280, 720)], .png, to: data.appendingPathComponent("poster-7.png"))
+        Pictures.write([Pictures.image(.photo, 256, 192)], .jpeg, to: data.appendingPathComponent("big-small-8.jpg"), properties: heavy)
+        Pictures.write([Pictures.image(.photo, 500, 400)], .jpeg, to: data.appendingPathComponent("lean-9.jpg"), properties: [kCGImageDestinationLossyCompressionQuality: 0.6])
+        try! Data("<plist><dict/></plist>".utf8).write(to: source.appendingPathComponent("Metadata/x.plist"))
+        Pictures.write([Pictures.image(.flat, 64, 48)], .jpeg, to: source.appendingPathComponent("preview.jpg"))
+
+        // The index: a 1920 x 1080 slide. At Balanced one point is 1.5 pixels.
+        let deck = LayoutDeck()
+        var ids: [String: UInt64] = [:]
+        for n in names where n.hasPrefix("Data/") {
+            let d = sha1(try! Data(contentsOf: source.appendingPathComponent(n)))
+            digests[n] = d
+            ids[n] = deck.data((n as NSString).lastPathComponent, digest: d)
+        }
+        func id(_ n: String) -> UInt64 { ids["Data/" + n]! }
+        deck.show(1920, 1080)
+        let slide = deck.slide(), second = deck.slide()
+        deck.picture(id("big-1.jpg"), thumbnail: id("big-small-8.jpg"), in: slide, size: (400, 300))
+        deck.picture(id("twice-2.jpg"), in: deck.group(in: slide), size: (200, 133))
+        deck.picture(id("twice-2.jpg"), in: second, size: (1000, 666))
+        let grow = deck.picture(id("grow-3.jpg"), in: slide, size: (240, 180))
+        deck.build(on: grow, scale: 2)
+        deck.build(on: grow, kind: "In", effect: "apple:dissolve")
+        deck.picture(id("fill-4.jpg"), in: slide, size: (100, 75))
+        deck.add(2025, PB.ref(3, id("fill-4.jpg")), data: [id("fill-4.jpg")])          // also a shape's fill: cannot tell
+        deck.picture(id("scan-5.tif"), in: second, size: (800, 640))
+        deck.movie(id("film-6.mov"), poster: id("poster-7.png"), in: slide, size: (200, 112.5))
+        deck.picture(id("lean-9.jpg"), in: slide, size: (500, 400))
+        deck.write(to: source)
+        // Keynote keeps each slide in a file of its own; any other record will do here.
+        let extra = brokenIndex ? Data([0, 3, 0, 0, 50, 5 << 2, 1]) : iwaFile(iwaArchive(900_000, [TestMessage(type: 2001, payload: PB.s(3, "text"))]))
+        try! extra.write(to: source.appendingPathComponent("Index/Slide-77.iwa"))
+
+        input = t.url.appendingPathComponent("Layout Vortrag.key")
+        switch form {
+        case .singleFile:
+            try! ZipArchive.create(from: source, entries: names.map { ZipEntry(name: $0, stored: true, size: 0, dosTime: 0x6000, dosDate: 0x5821, madeBy: 62) }, to: input)
+        case .folder:
+            try! fm.createDirectory(at: input, withIntermediateDirectories: true)
+            for top in ["Data", "Metadata", "preview.jpg"] { try! fm.copyItem(at: source.appendingPathComponent(top), to: input.appendingPathComponent(top)) }
+            try! ZipArchive.create(from: source, entries: names.filter { $0.hasPrefix("Index/") }.map { ZipEntry(name: $0, stored: true, size: 0, madeBy: 62) },
+                                   to: input.appendingPathComponent("Index.zip"))
+        }
+    }
+}
+
+/// A layout deck shrunk once at Balanced, then its copy shrunk again. Shared by the tests.
+final class ShrunkLayoutKeynote: @unchecked Sendable {
+    static let single = ShrunkLayoutKeynote(.singleFile)
+    static let folder = ShrunkLayoutKeynote(.folder)
+    static let brokenIndex = ShrunkLayoutKeynote(.singleFile, brokenIndex: true, again: false)
+    let fixture: LayoutKeynoteFixture
+    let output: URL, unpacked: URL
+    let report: Report
+    /// The report of shrinking the copy once more. nil when that was not run.
+    let second: Report?
+    let inputBefore: [String: Data]
+
+    init(_ form: KeynoteForm, brokenIndex: Bool = false, again: Bool = true) {
+        fixture = LayoutKeynoteFixture(form, brokenIndex: brokenIndex)
+        inputBefore = ShrunkKeynote.snapshot(fixture.input)
+        output = fixture.t.url.appendingPathComponent("out.key")
+        report = try! KeynoteHandler.shrink(input: fixture.input, output: output,
+                                            context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: fixture.t.sub("work")))
+        unpacked = fixture.t.sub("unpacked")
+        if form == .singleFile { try! ZipArchive.extract(output, to: unpacked) }
+        else {
+            for item in try! FileManager.default.contentsOfDirectory(atPath: output.path) where item != "Index.zip" {
+                try! FileManager.default.copyItem(at: output.appendingPathComponent(item), to: unpacked.appendingPathComponent(item))
+            }
+            try! ZipArchive.extract(output.appendingPathComponent("Index.zip"), to: unpacked)
+        }
+        second = again ? try! KeynoteHandler.shrink(input: output, output: fixture.t.url.appendingPathComponent("again.key"),
+                                                    context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: fixture.t.sub("work2"))) : nil
+    }
+    func data(_ name: String) -> Data { (try? Data(contentsOf: unpacked.appendingPathComponent(name))) ?? Data() }
+    func original(_ name: String) -> Data { try! Data(contentsOf: fixture.source.appendingPathComponent(name)) }
+    func pixels(_ name: String) -> [Int] { Pictures.read(data(name)).map { [$0.image.width, $0.image.height] } ?? [] }
+}
+
+extension ShrunkLayoutKeynote: CustomTestStringConvertible {
+    var testDescription: String { fixture.form == .singleFile ? "single file" : "folder" }
 }

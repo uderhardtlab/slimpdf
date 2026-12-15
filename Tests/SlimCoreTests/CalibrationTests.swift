@@ -78,6 +78,33 @@ import Testing
         }
     }
 
+    /// SLIM_KEYNOTE_ROOT=<unpacked deck: the folder that holds Index/> SLIM_KEYNOTE_DATA=<its Data folder> [SLIM_KEYNOTE_N=40]:
+    /// print how large the deck shows each media file, next to the file's real pixels (docs/findings.md, "S5").
+    @Test func printLayoutOfARealKeynoteDeck() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["SLIM_KEYNOTE_ROOT"], let dataPath = env["SLIM_KEYNOTE_DATA"] else { return }
+        guard let layout = KeynoteLayout.read(indexRoot: URL(fileURLWithPath: root)) else { print("CAL the index cannot be read with certainty: caps only"); return }
+        let data = URL(fileURLWithPath: dataPath)
+        let names = try FileManager.default.contentsOfDirectory(atPath: dataPath).filter { !$0.hasPrefix(".") && !KeynotePackage.isSmallCopy($0) }
+        print("CAL slide \(Int(layout.slideSize.width))x\(Int(layout.slideSize.height)) points, \(layout.sizedFiles) files in the index have a size")
+        var sized: Int64 = 0, unsized: Int64 = 0, sizedCount = 0, unsizedCount = 0
+        var lines: [(Int64, String)] = []
+        for name in names {
+            let url = data.appendingPathComponent(name)
+            let type = MediaSniffer.type(of: url)
+            guard [.jpeg, .png, .tiff, .movie].contains(type), let digest = KeynoteHandler.sha1(of: url) else { continue }
+            let bytes = size(url)
+            let points = layout.shownPoints(name, digest: digest), need = layout.neededPixels(name, digest: digest, longEdge: 2880)
+            if need == nil { unsized += bytes; unsizedCount += 1 } else { sized += bytes; sizedCount += 1 }
+            let real = ImageShrinker.pixelSize(of: url).map { "\(Int($0.width))x\(Int($0.height))" } ?? "(movie)"
+            let p = points.map { String(format: "%.0fx%.0f pt", $0.width, $0.height) } ?? "cannot tell"
+            let n = need.map { "\(Int($0.width))x\(Int($0.height))" } ?? "cap"
+            lines.append((bytes, "\(name.prefix(44).padding(toLength: 44, withPad: " ", startingAt: 0)) \(ByteFormat.string(bytes).padding(toLength: 8, withPad: " ", startingAt: 0)) real \(real.padding(toLength: 11, withPad: " ", startingAt: 0)) shown \(p.padding(toLength: 14, withPad: " ", startingAt: 0)) needs \(n)"))
+        }
+        for line in lines.sorted(by: { $0.0 > $1.0 }).prefix(Int(env["SLIM_KEYNOTE_N"] ?? "40") ?? 40) { print("CAL " + line.1) }
+        print("CAL pictures and movies with a size: \(sizedCount) (\(ByteFormat.string(sized))), without: \(unsizedCount) (\(ByteFormat.string(unsized)))")
+    }
+
     /// SLIM_TRY_FILE=<deck or pdf> SLIM_TRY_OUT=<folder> [SLIM_TRY_LEVEL=balanced]: run the real handler and print what it did.
     @Test func tryARealFile() throws {
         guard let path = ProcessInfo.processInfo.environment["SLIM_TRY_FILE"], let outDir = ProcessInfo.processInfo.environment["SLIM_TRY_OUT"] else { return }

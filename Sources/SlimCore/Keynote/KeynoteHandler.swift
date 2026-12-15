@@ -4,6 +4,10 @@ import Foundation
 
 /// Shrinks one Keynote file. Every file inside keeps its exact name and type. Only the bytes of pictures
 /// and movies in `Data/` change, plus their checksums in `Index/Metadata.iwa` (docs/findings.md, S1).
+///
+/// Each picture and movie is sized by how large the deck shows it, read from the deck's index
+/// (`KeynoteLayout`; docs/design.md, section 17). A file whose uses cannot all be found with certainty
+/// keeps the plain long-side cap.
 public enum KeynoteHandler {
     static let notListed = "not in the file's own list"
 
@@ -17,8 +21,12 @@ public enum KeynoteHandler {
         guard let listData = try? Data(contentsOf: package.checksumListURL) else { throw SlimError.oldKeynote }
         var list = try IWAPatcher(listData)
         let rawLength = list.raw.count
+        // Read before anything changes. nil: the index cannot be read with certainty, so caps only.
+        let layout = KeynoteLayout.read(indexRoot: package.indexRoot)
+        let settings = context.level.settings
 
-        struct Item { let url: URL; let kind: ItemKind; let container: String?; let oldDigest: Data; let oldBytes: Int64 }
+        /// `shown`: the pixels the file needs where the deck shows it largest. nil: cannot tell.
+        struct Item { let url: URL; let kind: ItemKind; let container: String?; let oldDigest: Data; let oldBytes: Int64; let shown: CGSize? }
         var report = Report()
         var pictures: [Item] = [], movies: [Item] = []
         for url in package.mediaFiles() {
@@ -40,14 +48,15 @@ public enum KeynoteHandler {
                 report.items.append(ItemReport(name: url.lastPathComponent, kind: kind, oldBytes: bytes, newBytes: bytes, action: .kept(reason: notListed)))
                 continue
             }
-            let item = Item(url: url, kind: kind, container: container, oldDigest: digest, oldBytes: bytes)
+            let shown = layout?.neededPixels(url.lastPathComponent, digest: digest, longEdge: settings.keynoteLongEdge)
+            let item = Item(url: url, kind: kind, container: container, oldDigest: digest, oldBytes: bytes, shown: shown)
             if kind == .picture { pictures.append(item) } else { movies.append(item) }
         }
 
-        // Pictures, several at a time. No shown size is known, so the longest side is capped.
+        // Pictures, several at a time. Sized by how large they are shown; where that is unknown, the longest side is capped.
         context.progress(.stage("Pictures"))
         if !pictures.isEmpty { context.progress(.item(done: 0, total: pictures.count, label: "picture")) }
-        let cap = CGFloat(context.level.settings.keynoteLongEdge)
+        let cap = CGFloat(settings.keynoteLongEdge)
         let outcomes = Locked<[Int: ImageOutcome]>([:])
         let done = Locked<Int>(0)
         DispatchQueue.concurrentPerform(iterations: pictures.count) { i in
@@ -55,8 +64,15 @@ public enum KeynoteHandler {
             let url = pictures[i].url
             let source = MediaSniffer.type(of: url)
             let size = ImageShrinker.pixelSize(of: url) ?? CGSize(width: 1, height: 1)
-            let needed = size.width >= size.height ? CGSize(width: cap, height: 1) : CGSize(width: 1, height: cap)
-            if let out = ImageShrinker.shrink(url, needed: needed, format: .sameAsSource, level: context.level), out.type == source {
+            var needed = size.width >= size.height ? CGSize(width: cap, height: 1) : CGSize(width: 1, height: cap)
+            var magnified = false
+            if let shown = pictures[i].shown {
+                needed = shown
+                // Shown with few source pixels per inch, a picture is magnified and so are compression marks:
+                // the gentle limits apply, as for PowerPoint.
+                magnified = size.width < shown.width * PPTXHandler.magnifiedBelowPPI / settings.pptxPPI
+            }
+            if let out = ImageShrinker.shrink(url, needed: needed, format: .sameAsSource, level: context.level, strictGuard: magnified), out.type == source {
                 outcomes.update { $0[i] = out }
             }
             let n = done.update { $0 += 1; return $0 }
@@ -83,8 +99,9 @@ public enum KeynoteHandler {
         for (i, item) in movies.enumerated() {
             try context.checkCancelled()
             let name = item.url.lastPathComponent
+            // Like a picture, a movie needs no more pixels than the frame it plays in.
             if let new = try MovieShrinker.shrink(item.url, target: .keynote(container: item.container ?? "mov"), level: context.level,
-                                                 tools: context.tools, into: movieFolder, isCancelled: context.isCancelled),
+                                                 tools: context.tools, into: movieFolder, shown: item.shown, isCancelled: context.isCancelled),
                let digest = sha1(of: new), list.replace(item.oldDigest, with: digest) {
                 try fm.removeItem(at: item.url)
                 try fm.moveItem(at: new, to: item.url)
