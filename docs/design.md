@@ -413,3 +413,215 @@ came out of that review. Measurements are in `docs/findings.md`.
   copy.** Files that are not on this Mac are fetched first, in a way Slim can
   walk away from. A failed download has its own message. The final save of the
   finished copy still cannot be interrupted.
+
+## 16. Every call Claude made on Stefan's behalf
+
+This is the complete list, in plain words. Each line says what was decided, why,
+and what it costs if the call was wrong. Lines marked (review) come from the
+independent review on 2026-12-15 and the fix pass after it.
+
+### 16.1 Things you can notice in a copy
+
+- **Keynote movies use H.264, not the newer HEVC.** On your clips HEVC was not
+  smaller at the same quality, and H.264 plays everywhere. Cost: somewhat larger
+  Keynote movies when a clip is very clean.
+- **PowerPoint movies are scaled to the frame they play in**, never below 640
+  pixels on the long side, never up, and only when that saves more than 10
+  percent of the side. A movie set to play full screen keeps the whole slide.
+  Without this the first real deck shrank by 34 percent only. Cost: a movie
+  enlarged far beyond its frame looks softer than the original. (review: the
+  reviewer called this risky; it stays, now with crop counted in and colours
+  guarded.)
+- **Keynote pictures are capped on the long side** (3840, 2880 or 1920 pixels by
+  level), and Keynote movies at the level's cap, because Slim cannot see how
+  large they are shown. Cost: a picture zoomed far in looks softer. (review)
+- **Keynote decks shrink by about 38 percent, not 50.** No setting was lowered to
+  close the gap, because quality wins. Cost: modest savings until Slim learns to
+  read the slide layout.
+- **A copy is only made if it saves at least 5 percent and at least 100 KB.**
+  Cost: a small file that could have lost a few KB is called "already small".
+- **A movie with an odd pixel count on one side loses up to one pixel there**
+  (seen: 878x871 became 878x870). The movie format needs even sizes. Cost: the
+  picture is squeezed by about 0.1 percent. (review)
+- **Frames a movie holds but hides are not kept.** Three of your movies are
+  trimmed clips (66 frames stored, 65 shown, and similar). The copy holds what a
+  player shows. Cost: un-trimming the copy in an editor brings nothing back.
+  (review)
+- **Subtitles, extra sound tracks and other extra tracks of a movie are not
+  carried into a re-encoded movie.** Only the first sound track is kept. Rare in
+  slide decks. Cost: a movie with subtitles loses them in the copy. (review)
+- **Stop stops the file under way and marks every waiting file "stopped".**
+  Cost: you drop the remaining files again.
+- **Small additions to the window:** clicking the drop zone opens a file picker,
+  the Mac stays awake while files are under way, quitting stops a running job
+  cleanly first, a folder picked after "cannot save here" is remembered until
+  the app quits, a waiting row says "waiting", the row counts "picture 1 of 26".
+- **Sizes read like Finder** ("3 GB", "8 MB", no ".0").
+- **Two new messages:** "Save it again in Keynote" for very old Keynote files, and
+  "This file is in the cloud and could not be downloaded" (review).
+
+### 16.2 Protections that were added
+
+- **Each shrunk picture is scored on red, green and blue separately**, and the
+  worst channel counts. A brightness-only score missed colour damage in a
+  false-colour picture. Cost: slightly larger files.
+- **The score ignores brightness shifts of up to 2 of 255 steps.** The plain
+  score would have blocked every dark microscopy picture over an invisible
+  change of the black background. Cost: a uniform tint under 2 steps goes unseen.
+- **Pictures shown at under 110 pixels per inch get the gentle limits at every
+  level**, in PDFs and in PowerPoint. Magnified pictures show damage first.
+  Cost: slightly larger files.
+- **JPEGs are tried with halved colour detail first, then with full colour
+  detail.** Full detail uses two Apple settings that are not documented; a test
+  watches them. Cost: if Apple removes them, the test fails and the guard still
+  protects quality.
+- **Conservative picture rules:** a JPEG that is not made smaller in pixels is
+  only re-saved when it is wastefully large; a size cut under 10 percent is
+  skipped; pictures with a sideways tag are sized for both readings; cut-off
+  picture files are left alone.
+- **PDF pictures are shrunk by Slim itself, one by one, under the guard.** The
+  engine's own method sized a reused picture by one of its uses and broke a
+  zoomed picture. Cost: more code.
+- **A whole-page check runs on every PDF** (average at least 0.96, worst spot at
+  least 0.80; your files scored 0.997 / 0.928 and 0.998 / 0.970), with one retry
+  a step gentler. Cost: a page that changed a little more than intended passes.
+- **A movie Slim made is marked and never re-encoded again**, and a PDF Slim made
+  carries a note. This prevents quality loss from repeated runs.
+- **Keynote's checksum for every replaced picture and movie is updated.** Keynote
+  knows its media by checksum. A file whose checksum is not found exactly once
+  is left untouched.
+- **A movie is only kept if Apple's reader draws it like the original**
+  (review). Limits: 8 of 255 steps in one spot, 3 steps for a whole brightness
+  range. Cost: a good copy could be refused and the movie stays large. None of
+  your 35 movies was refused.
+- **Movie colour labels are set where they were missing** (review). The rule
+  Apple uses to guess was measured on this Mac. Cost: on another macOS version
+  the guess could differ; then the check above refuses the copy.
+- **Cropped movies and pictures drawn beyond their frame are sized by what is
+  really shown** (review). A picture drawn smaller than its frame keeps the
+  frame's size. Cost: such pictures stay slightly larger than needed.
+- **PowerPoint files are checked before and after**, and only problems Slim
+  introduced stop the job. Cost: a deck that was already broken stays broken in
+  the copy.
+- **The save folder is checked before any work.** The copy arrives under a hidden
+  name and gets its real name only when it is whole.
+
+### 16.3 Left alone on purpose
+
+- HDR movies. Converting them washes out the colours. Cost: they stay large.
+- Movies with transparency, including Apple's HEVC kind (review).
+- Interlaced movies, such as old camcorder footage (review). Scaling smears
+  their half-pictures together. Cost: they stay large.
+- Movies whose own colour labels Apple's reader ignores are not relabelled; the
+  drawn-colour check decides (review). Cost: such a movie may stay large.
+- Keynote movies in containers other than mov, mp4 and m4v, because name and
+  type inside a Keynote file must not change.
+- PDF pictures that are masks, indexed, CMYK, Lab, spot colour or JPEG 2000, and
+  pictures no page draws. Cost: some savings are left on the table.
+- Unreadable movies and failed encodes: the original movie stays in the copy.
+- Password-locked files of all three kinds, and digitally signed PDFs.
+
+### 16.4 Checks done differently, or not done
+
+- **PowerPoint's own slide export was not run.** macOS asks a permission question
+  that only you may answer. PowerPoint opened both copies without a repair
+  prompt, and the slides were compared through Keynote's import. Cost: a
+  difference only PowerPoint's own drawing shows stays unseen. (review: the
+  reviewer disagreed; it stays open until you allow that permission.)
+- **Keynote decks were also compared as full-quality PDF exports**, because the
+  slide pictures were a weak check. An extra check, no cost.
+- **The second test run (2026-12-15) did not reopen the copies in Keynote and
+  PowerPoint** or repeat the slide comparison. Only movie data changed since the
+  first run. Cost: a problem that only shows inside the apps stays unseen until
+  you open a copy. (review)
+- **Movie colours are checked against Apple's reader only**, not PowerPoint on
+  Windows. No Windows machine here. Cost: slightly different movie colours on
+  Windows. (review)
+- **A movie Apple's reader cannot open at all** (and that is not raw RGB) skips
+  the drawn-colour check. Cost: a colour shift there would go unnoticed.
+  (review)
+- **The drawn-colour check looks up to two frames either side in the copy** and
+  three in the original, because real movies had uneven timing. Cost: a
+  difference in single frames could be missed. (review)
+- **Cloud behaviour was tested with stand-in files**, not with a real cloud-only
+  file from Google Drive or FAUbox. Cost: the download notice or the quick Stop
+  may not work on real cloud files. (review)
+- **A cloud file is recognised as "has a size, takes no space on disk"** and is
+  read once before the work starts. Cost: a file that is only partly on this
+  Mac is not noticed, and Stop waits for it. (review)
+- **Keynote's own record of a picture's pixel size is not updated.** Keynote
+  opened and exported both real decks with matching slides. Cost: a later
+  Keynote version could draw a changed picture wrongly. (review)
+- **PDFs are cleaned with the engine's merging of identical parts.** Text, links
+  and fonts matched on both real PDFs. Cost: an unusual PDF with forms or
+  scripts could behave differently. (review)
+- **Re-saved JPEGs are the progressive kind.** Cost: a very old print system may
+  refuse a PDF that holds them. (review)
+
+### 16.5 Limits to know
+
+- **Stop walks away from a download or folder copy**; the read ends by itself in
+  the background. Cost: the cloud service may finish that download anyway.
+  (review)
+- **The final save of a finished copy cannot be stopped.** A half-saved copy
+  would be worse. Cost: Stop waits for the save on another disk. (review)
+- **A force-quit or power loss can leave a hidden ".slim-….partial" file** next to
+  the original and a work folder in the system's temp folder. (review)
+- **The app is signed for this Mac only.** It does not open on another Mac
+  without extra steps. (review)
+- **The packed engines carry licences** (ffmpeg with x264: GPL; MuPDF: AGPL). Fine
+  for your own use. Passing the app on to others would need those licences to
+  be met. (review)
+- **Reading the Keynote slide layout is not part of this version.** It is its own
+  build with its own tests. (review)
+
+### 16.6 Technical calls with no effect on you
+
+- Work happened on its own branch in the project folder, and Claude carried out
+  the plan itself with one independent review at the end.
+- Tests use Swift Testing, because this Mac has no XCTest without accepting
+  Xcode's licence with your password.
+- Slim has its own zip reader and writer, to keep order, dates and very large
+  files exact. Six redundant fields Keynote writes are not mirrored.
+- Movie settings are one quality number per level (18, 21, 24).
+- Several function shapes differ from the plan (output folder for movies, stop
+  checks in the zip code, extra arguments for Keynote rebuilding, the window's
+  model takes its helpers as arguments, the command-line logic sits in the core
+  so it can be tested).
+- PowerPoint: a "grow" animation enlarges the needed size; tiled fills and media
+  nobody references count as slide-sized; links inside the file are edited as
+  text and never rewritten.
+- PDF: a replaced picture is stored directly and only its size and packing
+  entries change; the two engine scripts live inside the program.
+- The app's id is local.slim.app. The build script only ever replaces an older
+  Slim in Applications.
+
+### 16.7 Small findings left for later
+
+None of these was fixed. Each is minor in effect.
+
+- One half of an "or" check in a window test can never be true.
+- Problems with the temp folder are reported as "could not be saved in this
+  folder".
+- Free disk space is only checked on the temp disk, and PDFs write full-size
+  work pictures there.
+- One PDF check treats an unreadable answer as "yes".
+- A PDF that opens freely but restricts editing is reported as password-locked.
+- A very old single-file Keynote deck is reported as damaged, not as "save it
+  again in Keynote".
+- Keynote movies in other containers are skipped without a note; an .m4a sound
+  file is taken for a movie and then skipped.
+- Helper threads are not cleaned up if a helper program fails to start.
+- The movie score file lives in the system temp folder under a path that is not
+  escaped for ffmpeg.
+- Sound that is not AAC is re-encoded at 128k.
+- No automatic length and frame check after a movie is re-encoded (done by hand
+  on the real files).
+- No check for zip entries whose names differ only in upper and lower case.
+- A PNG's rotation note is not carried over; many large pictures decoded at once
+  use much memory.
+- The same file dropped twice makes two copies; a tiny saving can read
+  "saved 0 KB".
+- A leftover ".partial" file after a force-quit is never cleaned up.
+- A compiled Python cache file from the feasibility tests is in the repository.
+
