@@ -23,6 +23,8 @@ public struct MovieProbe: Sendable, Equatable {
     public var colorPrimaries: String? = nil
     /// True when Apple's reader says the movie carries transparency that the pixel format does not show (HEVC with alpha).
     public var alphaLayer: Bool = false
+    /// True when every picture is made of two half-pictures from different moments (interlaced video).
+    public var interlaced: Bool = false
 
     public var hasAlpha: Bool {
         let p = pixelFormat
@@ -122,6 +124,7 @@ public enum MovieShrinker {
                           colorSpace: label(v["color_space"]),
                           colorPrimaries: label(v["color_primaries"]))
         if !probe.hasAlpha { probe.alphaLayer = AppleReader.containsAlpha(url) }
+        probe.interlaced = ["tt", "bb", "tb", "bt"].contains(v["field_order"] as? String ?? "")
         return probe
     }
 
@@ -146,7 +149,8 @@ public enum MovieShrinker {
     }
 
     public static func shouldAttempt(_ p: MovieProbe, target: MovieTarget, level: Level, shown: CGSize? = nil) -> Bool {
-        guard p.videoStreams == 1, !p.hasAlpha, !p.isHDR, !p.madeBySlim,
+        // Interlaced video would need its half-pictures taken apart first; scaled as it is, they smear together.
+        guard p.videoStreams == 1, !p.hasAlpha, !p.isHDR, !p.madeBySlim, !p.interlaced,
               p.width > 0, p.height > 0, p.fps > 0, p.duration > 0 else { return false }
         let t = targetSize(p, level: level, shown: shown)
         let downscale = t.w < p.width - 1 || t.h < p.height - 1

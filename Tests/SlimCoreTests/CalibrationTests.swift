@@ -155,6 +155,41 @@ import Testing
         }
     }
 
+    /// Prints how differently Apple's reader draws real movies and their shrunk copies (docs/findings.md, "Movie colours").
+    /// Expects <folder>/<deck>/orig and <folder>/<deck>/<copy> holding the movies taken out of a deck and of its copy.
+    /// Run with SLIM_CALIBRATE_MOVIES=<folder> [SLIM_CALIBRATE_COPY=small] swift test --filter printDrawnDifferenceForRealMovies
+    @Test func printDrawnDifferenceForRealMovies() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let dir = env["SLIM_CALIBRATE_MOVIES"] else { return }
+        let copyName = env["SLIM_CALIBRATE_COPY"] ?? "small"
+        let fm = FileManager.default
+        func stem(_ name: String) -> String { (name as NSString).deletingPathExtension }
+        var tally: [String: Int] = [:]
+        for deck in try fm.contentsOfDirectory(atPath: dir).sorted() {
+            let orig = URL(fileURLWithPath: dir).appendingPathComponent(deck).appendingPathComponent("orig")
+            let copy = URL(fileURLWithPath: dir).appendingPathComponent(deck).appendingPathComponent(copyName)
+            guard let names = try? fm.contentsOfDirectory(atPath: orig.path), let copies = try? fm.contentsOfDirectory(atPath: copy.path) else { continue }
+            for name in names.sorted() where !name.hasPrefix(".") {
+                let a = orig.appendingPathComponent(name)
+                guard MediaSniffer.type(of: a) == .movie else { continue }
+                func note(_ verdict: String, _ detail: String = "") {
+                    tally[verdict, default: 0] += 1
+                    print("CAL \(deck.prefix(12)) \(name.prefix(40).padding(toLength: 40, withPad: " ", startingAt: 0)) \(verdict) \(detail)")
+                }
+                guard let other = copies.first(where: { stem($0) == stem(name) }) else { note("no copy"); continue }
+                let b = copy.appendingPathComponent(other)
+                if fm.contentsEqual(atPath: a.path, andPath: b.path) { note("untouched"); continue }
+                guard let p = try? MovieShrinker.probe(a, tools: Movies.tools), let q = try? MovieShrinker.probe(b, tools: Movies.tools) else { note("unreadable"); continue }
+                let labels = "\(p.width)x\(p.height) [\(p.colorSpace ?? "-")] → \(q.width)x\(q.height) [\(q.colorSpace ?? "-")]"
+                guard let d = MovieShrinker.drawnDifference(source: a, encoded: b, probe: p, size: (q.width, q.height), tools: Movies.tools) else {
+                    note("cannot tell", labels); continue
+                }
+                note(d.isSame ? "same" : "DIFFERENT", String(format: "cell %.2f tone %.2f  ", d.worstCell, d.toneShift) + labels)
+            }
+        }
+        print("CAL total \(tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+    }
+
     private func size(_ url: URL) -> Int64 { SlimCoreTests.size(url) }
     private func treeSize(_ url: URL) -> Int64 {
         var isDir: ObjCBool = false

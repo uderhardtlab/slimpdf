@@ -150,6 +150,84 @@ The repacked file is 120 bytes shorter than Keynote's: Keynote puts a 20-byte ex
 local header of its last six entries (metadata and previews) that the table of contents does not
 mention. The S1 rebuilds had none of them and Keynote opened, exported and saved those files.
 
+## Movie colours as Apple draws them (2026-12-15)
+
+Found by the independent review after the first acceptance run, then measured on this
+Mac (macOS 27, Apple M4). Keynote, PowerPoint for Mac and QuickTime all draw movies
+through Apple's reader, so "the same colours" means: the same pixels on screen when
+Apple's reader draws the original and the copy.
+
+**What Apple's reader does**
+
+- A movie carries labels that say how its stored numbers turn into colours. Many
+  movies carry none. Apple's reader then guesses from the picture size: HD colours
+  (BT.709) when the picture is **wider than 704 or higher than 576**, SD colours
+  (BT.601) otherwise. Measured on unlabelled H.264 and MPEG-4: 706x404, 720x404,
+  718x200, 640x578, 640x600 and 400x578 are drawn as HD; 704x396, 640x576, 400x576,
+  16x576, 640x482 and 640x360 as SD.
+- So an unlabelled HD movie that Slim scales down to its slide frame crossed that line
+  and was drawn in slightly different colours. Fix: such a movie now gets HD labels.
+  Unlabelled SD movies stay unlabelled (they can only stay SD).
+- Labels on H.264 and HEVC are respected. ProRes made by ffmpeg says BT.709 inside its
+  own data, but without a colour note in the file wrapper Apple draws it by the size
+  rule. MJPEG is always drawn as BT.601 full range.
+- Movies stored as raw RGB (old AVI screen recordings and microscope exports) are drawn
+  with the sRGB brightness curve. Slim labelled their copies with the video curve, and
+  only one of its three labels reached the file. Mid-tones came out up to 11 of 255
+  steps brighter. Fix: all three labels are set, with the sRGB curve.
+- ffmpeg's `-colorspace` output options do not reliably reach the file. The `setparams`
+  filter does, and it changes no pixel.
+- ffmpeg's quick conversion from raw BGR to video colours reads colour from every second
+  line and tints fine detail (red 1.8 and blue 1.6 steps darker on average). The flags
+  `lanczos+accurate_rnd+full_chroma_int` avoid it.
+- ffmpeg's similarity filter converts colours by itself when its two inputs carry
+  different labels. The score fell from 0.995 to 0.967 on a perfectly good copy. Both
+  sides now get the same labels before they are compared.
+- HEVC movies with transparency report an ordinary pixel format in ffprobe. Apple's
+  reader names the transparency in the track's format description. Slim asks Apple's
+  reader and leaves such movies alone.
+
+**Things that hang or fail in Apple's reader**
+
+- `AVAssetReader.copyNextSampleBuffer` never returns when Swift's shared thread pool is
+  busy. Slim uses only callback calls (`loadTracks`, `AVAssetImageGenerator`).
+- An image generator must stay alive until its callbacks arrive.
+- Asking for the same frame twice in one batch fails for the second one.
+- Some real movies (made by old encoders with a key frame every second frame) refuse
+  single frames. Slim then tries the neighbours, up to three frames either side.
+
+**The check that guards all of this**
+
+After the similarity score passes, Slim lets Apple's reader draw three frames (at 15,
+50 and 85 percent of the length) of the original and of the copy, shrinks each to an
+8x8 grid per colour channel and compares. A copy fails when one grid cell differs by
+more than 8 of 255 steps, or when a whole brightness range (cells grouped in steps of
+32, at least 8 cells) is shifted by more than 3 steps. A failed copy is dropped and
+the movie stays as it is. When Apple's reader cannot open the original (raw RGB in an
+old AVI), Slim reads the stored pixels with ffmpeg and draws them the same way; that
+gives exactly what Apple draws for raw RGB (difference 0.00 on a test clip).
+
+Calibration on the 35 movies that the first acceptance run had changed in the four
+real decks, original against the copy Stefan's first check used:
+
+| | worst grid cell | brightness shift |
+|---|---|---|
+| 33 good copies | at most 4.24 | at most 1.59 |
+| 1 good copy with a one-frame timing offset | 6.56 | under 1.6 |
+| the raw 2048x2048 time-lapse in the A9 deck (the known brightness error) | 6.69 | 4.09 |
+| limits | 8 | 3 |
+
+The limits sit between the good copies and the one bad one. The bad copy is caught by
+the brightness shift, not by the single cells.
+
+Correction to the first acceptance run below: its note on the raw time-lapse ("mean
+difference 1 of 255") compared stored numbers with ffmpeg, not what Apple draws. Drawn
+by Apple, that copy was up to 11 steps brighter in the mid-tones.
+
+To repeat the measurement: take the movies out of a deck and of its copy into
+`<folder>/<deck>/orig` and `<folder>/<deck>/small`, then run
+`SLIM_CALIBRATE_MOVIES=<folder> swift test --filter printDrawnDifferenceForRealMovies`.
+
 ## Acceptance on the real files (2026-12-11, Balanced, release build)
 
 Run with `slim shrink --level balanced --out testdata/out <file>`, one file at a time.
