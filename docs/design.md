@@ -628,3 +628,82 @@ None of these was fixed. Each is minor in effect.
 - A leftover ".partial" file after a force-quit is never cleaned up.
 - A compiled Python cache file from the feasibility tests is in the repository.
 
+## 17. Keynote layout: sizing pictures and movies by how large they are shown (2026-12-15)
+
+Status: design note for the build on branch `keynote-layout`. Feasibility test S5 passed
+(`docs/findings.md`, "S5"). This replaces "no per-picture shown size is known" in section 8.2.
+
+### 17.1 Intent
+
+Keynote decks shrank by 38 percent because Slim could only cap sizes. The goal is at
+least 50 percent on the two real decks at Balanced, with no visible loss. Quality still
+wins over size.
+
+### 17.2 What is read
+
+Slim reads every `.iwa` file in the deck's index. It never writes to them (the only
+edit stays the checksum swap in `Index/Metadata.iwa`).
+
+- Each `.iwa` file is a row of records. A record header gives an id, a type number, and
+  the list of media files the record uses. So every use of a media file is known
+  without understanding every record type.
+- The deck's own media list ties each file name to a media id and a checksum.
+- Picture and movie records (types 3005 and 3007) hold their size on the slide in
+  points, and the id of their parent. Parents are groups (type 3008) and, at the top,
+  a slide (type 5). Groups do not stretch what is inside them (measured in S5).
+- A masked (cropped) picture stores the size of the whole picture, not of the visible
+  part. That is exactly the size the file must cover.
+- A "Scale" animation stores its factor. It can sit on the picture or on a group above it.
+- The slide size comes from the show record (type 2).
+
+### 17.3 The sizing rule
+
+- Pixels per point = the level's long-side number (3840, 2880, 1920) divided by the
+  slide's long side. A picture that fills the slide gets what the old cap gave it.
+- Needed pixels = shown size in points x pixels per point x every Scale factor above 1
+  on the picture and on the groups above it (factors multiply).
+- A file used more than once gets the largest width and the largest height of its uses.
+- From there the existing rules apply unchanged: never upscale, a cut under 10 percent
+  is skipped, movies never go below 640 pixels on the long side and never above the
+  level's movie cap, the quality guard, the drawn-colour check for movies, and the
+  rule that a replacement must be at least 10 percent smaller.
+- A picture shown magnified (under 110 source pixels per inch, as for PowerPoint) gets
+  the gentle quality limits at every level.
+- A picture zoomed in beyond the slide needs more pixels than the old cap gave it. The
+  layout is the truth, so it keeps them.
+
+### 17.4 "Cannot tell" means today's cap
+
+A media file keeps today's behaviour (long-side cap, movie cap) unless all of this holds:
+
+- every `.iwa` file in the index reads cleanly, there is exactly one show record with a
+  slide size and exactly one media list;
+- the file's name and checksum match exactly one entry of the media list;
+- every record that uses the file is a picture or a movie record;
+- each of those has a readable size, and its parents are groups up to a slide, with no
+  loop and no missing record;
+- none of those records, and no animation on them, carries a patch (a second message
+  or the merge flag);
+- every animation on them is understood: appear and disappear animations (they last a
+  moment), move, rotate and opacity actions (no size change), and Scale (factor read).
+  Any other action, or a Scale without a factor, means "cannot tell".
+
+If the first point fails, the whole deck is handled as before.
+
+### 17.5 Parts
+
+- `IWAReader`: decoded `.iwa` bytes to records, plus a small schema-free protobuf reader.
+- `KeynoteLayout`: records to "shown size in points" per media file, and needed pixels
+  per level.
+- `KeynoteHandler`: asks the layout first, falls back to the cap.
+- Tests are written first, on index files the tests build themselves.
+
+### 17.6 Calls made by Claude here
+
+- Pixels per point is tied to the old cap, so nothing gets fewer pixels than a
+  full-slide picture got before, relative to its size on the slide.
+- Appear and disappear animations do not enlarge the need, as for PowerPoint.
+- Several Scale actions on one object multiply. This can only overestimate.
+- Type 5 is the only accepted top of a parent chain, because it is the only one seen.
+- Keynote's record of a picture's pixel size stays untouched. S5 found that Keynote's
+  own "Reduce File Size" leaves it untouched too.
