@@ -540,3 +540,10 @@ To see what the layout says about a deck, or why a movie was shrunk or left alon
 `SLIM_KEYNOTE_ROOT=<unpacked deck> SLIM_KEYNOTE_DATA=<its Data folder> swift test --filter printLayoutOfARealKeynoteDeck`
 and
 `SLIM_WHY_ROOT=<unpacked deck> SLIM_WHY_DATA=<its Data folder> swift test --filter printWhyEachMovieOfARealDeckIsShrunkOrLeftAlone`.
+
+**Merged and installed (2026-12-15).** On Stefan's OK the work was moved onto `main` and
+the app rebuilt and installed as version 1.2 (`/Applications/Slim.app`). All 316 tests
+passed on that state. The installed app, with its own packed engines, was given the
+MagNet deck: its copy is byte-identical to the command-line copy above (462,979,147
+bytes, 137 s). Stefan gave the OK before looking at the two copies himself, so point 8
+stays open.

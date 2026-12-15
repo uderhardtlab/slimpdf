@@ -642,8 +642,8 @@ None of these was fixed. Each is minor in effect.
 
 ## 17. Keynote layout: sizing pictures and movies by how large they are shown (2026-12-15)
 
-Status: built on branch `keynote-layout`, not yet merged into `main` and not in the
-installed app. Feasibility test S5 passed (`docs/findings.md`, "S5"); the result on the
+Status: merged into `main` and in the installed app as version 1.2 since 2026-12-15, on
+Stefan's OK. Built on branch `keynote-layout`. Feasibility test S5 passed (`docs/findings.md`, "S5"); the result on the
 real decks is in `docs/findings.md`, "Third acceptance run". This replaces "no per-picture
 shown size is known" in section 8.2.
 
@@ -754,6 +754,6 @@ If the first point fails, the whole deck is handled as before.
   can look a touch softer next to its original. Gentle keeps 2 pixels per point.
 - Decided by Stefan on 2026-12-15: MolMed stays at 49.4 percent. The encoder's slowest
   mode is not used (about one point more for three times the wait).
-- Open: Stefan's own look at the two copies. Merging into `main` and installing the
-  app wait for his OK.
+- Merged into `main` and installed as version 1.2 on 2026-12-15, on Stefan's OK. He
+  gave it before looking at the two copies himself, so that look is still open.
 - Open: the uneven frame timing noted in section 16.7.
