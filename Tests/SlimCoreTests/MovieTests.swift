@@ -105,7 +105,8 @@ enum Movies {
         let p = Movies.probe(2048, 2048, fps: 3, bitRate: 300_000_000, codec: "rawvideo", pix: "bgr24")
         let a = MovieShrinker.arguments(input: URL(fileURLWithPath: "/i.avi"), output: URL(fileURLWithPath: "/o.mp4"), probe: p, target: .powerpoint, level: .gentle)
         #expect(a.contains { $0.contains("out_color_matrix=bt709") })
-        #expect(a[a.firstIndex(of: "-colorspace")! + 1] == "bt709")
+        // The labels ride on the frames (setparams). As output options they would change the pixel values.
+        #expect(a.contains { $0.contains("setparams=colorspace=bt709") } && !a.contains("-colorspace"))
     }
 
     @Test func testAlreadyEfficientMovieNotAttempted() {

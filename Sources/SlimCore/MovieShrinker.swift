@@ -18,10 +18,15 @@ public struct MovieProbe: Sendable, Equatable {
     public var colorTransfer: String?
     /// True when Slim wrote this movie in an earlier run.
     public var madeBySlim: Bool
+    /// The colour labels the file carries. nil where it says nothing, which leaves players guessing.
+    public var colorSpace: String? = nil
+    public var colorPrimaries: String? = nil
+    /// True when Apple's reader says the movie carries transparency that the pixel format does not show (HEVC with alpha).
+    public var alphaLayer: Bool = false
 
     public var hasAlpha: Bool {
         let p = pixelFormat
-        return p.hasPrefix("yuva") || p.hasPrefix("gbrap") || p.hasPrefix("ya")
+        return alphaLayer || p.hasPrefix("yuva") || p.hasPrefix("gbrap") || p.hasPrefix("ya")
             || ["rgba", "bgra", "argb", "abgr"].contains { p.hasPrefix($0) }
     }
     public var isTenBit: Bool { ["p10", "p12", "p14", "p16", "48", "64"].contains { pixelFormat.contains($0) } }
@@ -99,7 +104,11 @@ public enum MovieShrinker {
         let audio = streams.first { ($0["codec_type"] as? String) == "audio" }
         let tags = (format["tags"] as? [String: Any]) ?? [:]
         let comment = tags.first { $0.key.lowercased().hasSuffix("comment") }?.value as? String ?? ""
-        return MovieProbe(width: turned ? ch : cw, height: turned ? cw : ch,
+        func label(_ any: Any?) -> String? {
+            guard let s = any as? String, !s.isEmpty, s != "unknown", s != "unspecified" else { return nil }
+            return s
+        }
+        var probe = MovieProbe(width: turned ? ch : cw, height: turned ? cw : ch,
                           fps: rate(v["avg_frame_rate"]) ?? rate(v["r_frame_rate"]) ?? 0,
                           duration: duration,
                           codec: v["codec_name"] as? String ?? "",
@@ -108,8 +117,12 @@ public enum MovieShrinker {
                           videoStreams: videos.count,
                           hasAudio: audio != nil,
                           audioCodec: audio?["codec_name"] as? String,
-                          colorTransfer: v["color_transfer"] as? String,
-                          madeBySlim: comment.hasPrefix(marker))
+                          colorTransfer: label(v["color_transfer"]),
+                          madeBySlim: comment.hasPrefix(marker),
+                          colorSpace: label(v["color_space"]),
+                          colorPrimaries: label(v["color_primaries"]))
+        if !probe.hasAlpha { probe.alphaLayer = AppleReader.containsAlpha(url) }
+        return probe
     }
 
     /// A movie that is shown small is never scaled below this on its long side.
@@ -149,23 +162,126 @@ public enum MovieShrinker {
     static func arguments(input: URL, output: URL, probe p: MovieProbe, target: MovieTarget, crf: Int, size: (w: Int, h: Int)) -> [String] {
         var a = ["-hide_banner", "-nostdin", "-v", "error", "-y", "-i", input.path,
                  "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "0"]
-        if let vf = scaleFilter(p, size) { a += ["-vf", vf] }
+        if let vf = filterChain(p, size) { a += ["-vf", vf] }
         a += ["-c:v", "libx264", "-preset", "slow", "-crf", String(crf), "-pix_fmt", "yuv420p"]
-        if p.isRGB { a += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] }
         if p.hasAudio { a += p.audioCodec == "aac" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "128k"] }
         else { a += ["-c:a", "aac", "-b:a", "128k"] }     // no effect without a sound track
         a += ["-metadata", "comment=\(marker) \(crf)", "-movflags", "+faststart", "-f", target.muxer, output.path]
         return a
     }
 
+    /// Apple's reader takes a movie without colour labels for HD (BT.709) when it is wider than 704 or higher
+    /// than 576, and for SD (BT.601) otherwise. Measured, see docs/findings.md.
+    static func assumedHD(_ p: MovieProbe) -> Bool { p.width > 704 || p.height > 576 }
+
+    /// Labels the copy must carry so that it is drawn like the original. The labels ride on the frames;
+    /// as output options ffmpeg would change the pixel values instead. nil = the movie's own labels pass through.
+    private static func labelFilter(_ p: MovieProbe) -> String? {
+        // RGB pixels are screen values: the HD matrix, and the sRGB brightness curve so mid-tones stay put.
+        if p.isRGB { return "setparams=colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1" }
+        // An unlabelled HD movie made smaller would be taken for SD and drawn in other colours: say what it is.
+        // An unlabelled SD movie never grows, so it is still taken for SD.
+        guard p.colorSpace == nil, assumedHD(p) else { return nil }
+        var parts = ["colorspace=bt709"]
+        if p.colorPrimaries == nil { parts.append("color_primaries=bt709") }
+        if p.colorTransfer == nil { parts.append("color_trc=bt709") }
+        return "setparams=" + parts.joined(separator: ":")
+    }
+
+    /// For RGB pictures. Without the two extra flags ffmpeg takes a shortcut for some RGB layouts when the size is
+    /// kept, which reads colour from every second line only and tints fine detail.
+    static let rgbFlags = "lanczos+accurate_rnd+full_chroma_int"
+
     /// nil when the frames can go to the encoder as they are.
-    private static func scaleFilter(_ p: MovieProbe, _ size: (w: Int, h: Int)) -> String? {
-        let resize = size.w != p.width || size.h != p.height
+    private static func filterChain(_ p: MovieProbe, _ size: (w: Int, h: Int)) -> String? {
+        var chain: [String] = []
         if p.isRGB {
             // Convert RGB with a stated matrix, so players and our own check agree on the colours.
-            return "scale=\(size.w):\(size.h):flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p"
+            chain += ["scale=\(size.w):\(size.h):flags=\(rgbFlags):out_color_matrix=bt709:out_range=tv", "format=yuv420p"]
+        } else if size.w != p.width || size.h != p.height {
+            chain.append("scale=\(size.w):\(size.h):flags=lanczos")
         }
-        return resize ? "scale=\(size.w):\(size.h):flags=lanczos" : nil
+        if let labels = labelFilter(p) { chain.append(labels) }
+        return chain.isEmpty ? nil : chain.joined(separator: ",")
+    }
+
+    // MARK: Drawn colours
+
+    typealias DrawnCheck = (_ source: URL, _ encoded: URL, _ probe: MovieProbe, _ size: (w: Int, h: Int)) -> DrawnDifference?
+
+    /// Three frames spread over the movie, by number.
+    static func checkFrames(_ p: MovieProbe) -> [Int] {
+        let count = max(1, Int((p.duration * p.fps).rounded()))
+        var picked: [Int] = []
+        for part in [0.15, 0.5, 0.85] {
+            let frame = min(count - 1, Int(Double(count) * part))
+            if !picked.contains(frame) { picked.append(frame) }
+        }
+        return picked
+    }
+
+    typealias FrameDrawer = (_ url: URL, _ seconds: [Double]) -> [DrawnFrame?]
+
+    /// How far apart the original and the copy are drawn on a Mac.
+    /// The frame-by-frame score compares stored numbers; this compares what reaches the screen, which also depends on
+    /// colour labels. nil when it cannot be told: Apple's reader cannot open one of the two.
+    static func drawnDifference(source: URL, encoded: URL, probe p: MovieProbe, size: (w: Int, h: Int), tools: Tools,
+                                draw: FrameDrawer = AppleReader.frames) -> DrawnDifference? {
+        guard p.fps > 0 else { return nil }
+        let numbers = checkFrames(p)
+        var originals: [DrawnFrame] = []
+        for (number, frame) in zip(numbers, draw(source, numbers.map { (Double($0) + 0.5) / p.fps })) {
+            if let frame { originals.append(frame); continue }
+            // Seen in real decks: movies where Apple's reader can only draw some frames. A neighbour serves as well.
+            for step in [-1, 1, -2, 2, -3, 3] where number + step >= 0 {
+                if let near = draw(source, [(Double(number + step) + 0.5) / p.fps]).first ?? nil { originals.append(near); break }
+            }
+        }
+        if originals.isEmpty {
+            // An RGB movie the reader cannot open (a raw AVI) still has pixels that are known exactly.
+            guard p.isRGB, let stored = storedCells(of: source, frames: numbers, fps: p.fps, size: size, tools: tools) else { return nil }
+            originals = zip(numbers, stored).map { DrawnFrame(time: Double($0) / p.fps, cells: $1) }
+        }
+        var before: [[Double]] = [], after: [[Double]] = []
+        for original in originals {
+            // The copy's clock can be a frame or two off where frame timing is uneven. Moving content would then
+            // look like a difference, so the neighbours are tried too. A colour difference is in all of them.
+            var best: (cells: [Double], apart: DrawnDifference)?
+            for step in [0.0, -1, 1, -2, 2] {
+                let moment = original.time + (step + 0.4) / p.fps
+                guard moment >= 0, let copy = draw(encoded, [moment]).first ?? nil,
+                      let apart = AppleReader.difference([original.cells], [copy.cells]) else { continue }
+                if best == nil || apart.worstCell < best!.apart.worstCell { best = (copy.cells, apart) }
+                if apart.isSame { break }
+            }
+            guard let best else { return nil }
+            before.append(original.cells)
+            after.append(best.cells)
+        }
+        return AppleReader.difference(before, after)
+    }
+
+    /// Like `AppleReader.cells`, but from the stored RGB pixels: read with ffmpeg at the copy's size, then put
+    /// through the same drawing. For RGB movies Apple can open, the two agree.
+    static func storedCells(of url: URL, frames: [Int], fps: Double, size: (w: Int, h: Int), tools: Tools) -> [[Double]]? {
+        guard fps > 0, size.w > 0, size.h > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var all: [[Double]] = []
+        for frame in frames {
+            // Half a frame early: the first frame at or after that moment is the one wanted.
+            let start = max(0, (Double(frame) - 0.5) / fps)
+            guard let run = try? ProcessRunner.run(tools.ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(format: "%.6f", start),
+                                                                  "-i", url.path, "-frames:v", "1",
+                                                                  "-vf", "scale=\(size.w):\(size.h):flags=\(rgbFlags)", "-pix_fmt", "rgb24",
+                                                                  "-f", "rawvideo", "-"]),
+                  run.status == 0, run.stdout.count == size.w * size.h * 3,
+                  let provider = CGDataProvider(data: run.stdout as CFData),
+                  let image = CGImage(width: size.w, height: size.h, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: size.w * 3,
+                                      space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                                      provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent),
+                  let means = AppleReader.cellMeans(of: image) else { return nil }
+            all.append(means)
+        }
+        return all
     }
 
     public static func passes(_ s: MovieScore, _ level: Level) -> Bool {
@@ -177,10 +293,13 @@ public enum MovieShrinker {
                              isRGB: Bool = false, isCancelled: @Sendable () -> Bool) throws -> MovieScore {
         let stats = FileManager.default.temporaryDirectory.appendingPathComponent("slim-\(UUID().uuidString).ssim")
         defer { try? FileManager.default.removeItem(at: stats) }
-        let matrix = isRGB ? ":out_color_matrix=bt709:out_range=tv" : ""
+        let scale = isRGB ? "flags=\(rgbFlags):out_color_matrix=bt709:out_range=tv" : "flags=lanczos"
         let pick = "select='not(mod(n\\,5))'"
-        let graph = "[1:v]scale=\(size.w):\(size.h):flags=lanczos\(matrix),format=yuv420p,\(pick)[ref];"
-            + "[0:v]format=yuv420p,\(pick)[enc];[enc][ref]ssim=stats_file=\(stats.path)"
+        // The stored numbers are compared. With different colour labels on the two sides ffmpeg would convert one
+        // of them first and report a difference that is not in the file, so both sides get the same label.
+        let same = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+        let graph = "[1:v]scale=\(size.w):\(size.h):\(scale),format=yuv420p,\(same),\(pick)[ref];"
+            + "[0:v]format=yuv420p,\(same),\(pick)[enc];[enc][ref]ssim=stats_file=\(stats.path)"
         try ProcessRunner.check(tools.ffmpeg, ["-hide_banner", "-nostdin", "-v", "error", "-i", encoded.path, "-i", source.path,
                                               "-lavfi", graph, "-an", "-f", "null", "-"], isCancelled: isCancelled)
         let text = (try? String(contentsOf: stats, encoding: .utf8)) ?? ""
@@ -197,7 +316,8 @@ public enum MovieShrinker {
     typealias Scorer = (_ encoded: URL, _ source: URL, _ probe: MovieProbe, _ size: (w: Int, h: Int)) throws -> MovieScore
 
     /// Re-encodes one movie into `folder`. nil means "leave it alone": not a readable movie, transparency,
-    /// several picture tracks, HDR, already efficient, the quality check failed twice, or not at least 10 percent smaller.
+    /// several picture tracks, HDR, already efficient, the quality check failed twice, drawn in other colours
+    /// than the original, or not at least 10 percent smaller.
     /// Throws only `.cancelled`.
     public static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL, shown: CGSize? = nil,
                               isCancelled: @Sendable @escaping () -> Bool) throws -> URL? {
@@ -205,7 +325,7 @@ public enum MovieShrinker {
     }
 
     static func shrink(_ url: URL, target: MovieTarget, level: Level, tools: Tools, into folder: URL, shown: CGSize? = nil,
-                       isCancelled: @Sendable @escaping () -> Bool, score: Scorer?) throws -> URL? {
+                       isCancelled: @Sendable @escaping () -> Bool, score: Scorer?, drawn: DrawnCheck? = nil) throws -> URL? {
         guard let p = try? probe(url, tools: tools), shouldAttempt(p, target: target, level: level, shown: shown) else { return nil }
         let size = targetSize(p, level: level, shown: shown)
         let sourceBytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
@@ -225,6 +345,9 @@ public enum MovieShrinker {
                     ?? Self.score(encoded: out, source: url, size: size, tools: tools, isRGB: p.isRGB, isCancelled: isCancelled)
             } catch SlimError.cancelled { throw SlimError.cancelled } catch { return nil }
             guard passes(s, level) else { continue }
+            // Drawn in other colours or brightness than the original: no setting of ours mends that, so leave the movie alone.
+            let apart = drawn != nil ? drawn!(url, out, p, size) : drawnDifference(source: url, encoded: out, probe: p, size: size, tools: tools)
+            if let apart, !apart.isSame { return nil }
             let newBytes = (try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int) ?? Int.max
             guard Double(newBytes) <= 0.9 * Double(sourceBytes) else { return nil }
             keep = true
