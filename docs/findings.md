@@ -314,6 +314,7 @@ on the code with every review fix in it.
   player shows (66 stored, 65 shown; 260 / 258; 2240 / 2217). The copies hold the shown
   frames only. The first run's note "same frame count" was true for shown frames, not
   for stored ones.
+- **Second run says "already small"** for all six new copies (0 to 122 s each).
 - **Not repeated:** opening the copies in Keynote and PowerPoint and the slide-by-slide
   comparison. Only movie data changed since the first run; pictures, text and the file
   structure are written by the same code, and the PDFs came out the same size.
