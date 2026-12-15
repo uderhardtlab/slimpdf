@@ -474,6 +474,7 @@ Against "Done means" of the task:
    - Tried and not taken: the encoder's slowest mode (`-preset veryslow`). The two largest
      movies came out 5 and 2 percent smaller, at three times the encode time and with a
      slightly lower similarity score. That would lift MolMed by about one point.
+     Stefan was asked and chose to keep the result as it is (2026-12-15).
    - No quality limit, floor or cap was lowered.
 2. **Copies open in Keynote: met.** Keynote opened both originals and both copies and
    exported each as slide pictures and as PDF, with no blocking alert: 24 slide pictures

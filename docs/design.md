@@ -752,6 +752,8 @@ If the first point fails, the whole deck is handled as before.
   as PowerPoint copies do. A Full HD projector shows 1 pixel per point, so nothing is
   lost there. On a 4K or Retina screen a picture that had 2 or more pixels per point
   can look a touch softer next to its original. Gentle keeps 2 pixels per point.
+- Decided by Stefan on 2026-12-15: MolMed stays at 49.4 percent. The encoder's slowest
+  mode is not used (about one point more for three times the wait).
 - Open: Stefan's own look at the two copies. Merging into `main` and installing the
   app wait for his OK.
 - Open: the uneven frame timing noted in section 16.7.
