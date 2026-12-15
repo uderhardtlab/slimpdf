@@ -283,3 +283,43 @@ The installed app (`/Applications/Slim.app`, 104 MB): packed engines hold no ref
 to Homebrew and load only system libraries and the app's own; three files opened with
 the app gave the same numbers as the command-line tool; quitting in the middle of a
 deck left no helper process, no work folder and no partial copy.
+
+## Second acceptance run, after the review fixes (2026-12-15, Balanced, release build)
+
+Run with `slim shrink --level balanced --out testdata/out3 <file>`, one file at a time,
+on the code with every review fix in it.
+
+| file | original | copy | saved | time | against the first run |
+|---|---|---|---|---|---|
+| A9 Projektvortrag.pptx | 334 MB | 28 MB | 92 % | 11 s | 40 KB larger |
+| Z02_SU2.pptx | 366 MB | 64 MB | 83 % | 40 s | same size |
+| MagNet_P5-2024_Uderhardt.key | 969 MB | 602 MB | 38 % | 127 s | same size |
+| 2023-01_MolMed-Seminar.key | 946 MB | 586 MB | 38 % | 239 s | same size |
+| 2021-09_PANDORA_B5.pdf | 105 MB | 16 MB | 84 % | 14 s | same size |
+| 2024-10_DGVS.pdf | 87 MB | 39 MB | 55 % | 10 s | same size |
+| text-only.pdf | 438 KB | no copy | "already small" | 0 s | same |
+
+- **Movie colours.** All 35 changed movies (17 MolMed, 9 MagNet, 7 Z02, 2 A9) were taken
+  out of the new copies and compared with their originals as Apple's reader draws them:
+  35 the same, none different, none undecided. Worst grid cell 6.56 (the movie with the
+  one-frame timing offset; all others at most 4.24), largest brightness shift 1.59.
+  The raw time-lapse in the A9 deck went from 6.69 / 4.09 (first run) to 1.39 / 0.55.
+- **No movie is newly left alone.** The new colour check refused none of the 35.
+- **Cropped movies are larger now.** The A9 time-lapse is 666x666 (first run 640x640) and
+  one Z02 movie is 662x372 (first run 640x360), because their slide frames show only part
+  of the movie. That is the 40 KB.
+- **Length and frames.** Every changed movie decodes to the end without an error, with
+  the same length (within 0.02 s), the same number of shown frames and the same number
+  of sound tracks. Three originals hold a few frames that are trimmed away and that no
+  player shows (66 stored, 65 shown; 260 / 258; 2240 / 2217). The copies hold the shown
+  frames only. The first run's note "same frame count" was true for shown frames, not
+  for stored ones.
+- **Not repeated:** opening the copies in Keynote and PowerPoint and the slide-by-slide
+  comparison. Only movie data changed since the first run; pictures, text and the file
+  structure are written by the same code, and the PDFs came out the same size.
+
+Other movie kinds, tested with made-up clips (no such movie is in the four real decks):
+a movie filmed upright on a phone stays upright and undistorted; a movie with non-square
+pixels keeps its shape; an interlaced movie is left alone; an HEVC movie with
+transparency is left alone.
+

@@ -389,3 +389,27 @@ building, for the reason given, and is reported to Stefan.
 - Small additions to the window: clicking the drop zone opens a file picker,
   the Mac stays awake while files are under way, quitting stops a running job
   cleanly first.
+
+### After the independent review (2026-12-15)
+
+Stefan checked three original and copy pairs by eye on 2026-12-15 and said the
+quality looks good. A fresh reviewer then read the whole code. These changes
+came out of that review. Measurements are in `docs/findings.md`.
+
+- **A movie is only kept if Apple's reader draws it like the original.** After
+  the similarity score, three frames of the original and of the copy are drawn
+  the way Keynote, PowerPoint and QuickTime draw them, and compared. A copy
+  that differs is dropped and the movie stays as it is.
+- **Movie colour labels.** An HD movie without colour labels gets HD labels, so
+  a smaller copy is not mistaken for standard definition. A movie stored as raw
+  RGB gets the sRGB brightness curve. Before, the raw time-lapse in the A9 deck
+  came out visibly brighter in its mid-tones.
+- **Left alone, on purpose:** movies with transparency (also Apple's HEVC kind,
+  which the first version missed) and interlaced movies.
+- **A cropped movie is sized by what its frame shows.** If a slide shows half of
+  a movie, the copy keeps twice the frame's width. The same holds for pictures
+  drawn beyond their frame.
+- **Stop and Quit no longer wait for a cloud download or a large folder-deck
+  copy.** Files that are not on this Mac are fetched first, in a way Slim can
+  walk away from. A failed download has its own message. The final save of the
+  finished copy still cannot be interrupted.
