@@ -19,10 +19,7 @@ import Testing
         #expect([g.movieGuardP5, b.movieGuardP5, s.movieGuardP5] == [0.975, 0.96, 0.94])
     }
 
-    @Test func testBalancedIsTheDefaultAndGentlerWalksDown() {
+    @Test func testBalancedIsTheDefault() {
         #expect(ShrinkOptions().level == .balanced)
-        #expect(Level.strong.gentler == .balanced)
-        #expect(Level.balanced.gentler == .gentle)
-        #expect(Level.gentle.gentler == nil)
     }
 }

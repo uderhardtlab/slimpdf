@@ -99,6 +99,26 @@ enum Pictures {
         }
     }
 
+    /// The picture as sRGB bytes, four per pixel (red, green, blue, unused), top row first.
+    static func bytes(of image: CGImage) -> [UInt8] {
+        var px = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        px.withUnsafeMutableBytes { raw in
+            let ctx = CGContext(data: raw.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return px
+    }
+
+    /// A grey picture, one byte per pixel, from a function of (x, y). The way a PDF stores a mask.
+    static func plane(_ w: Int, _ h: Int, _ f: (Int, Int) -> UInt8) -> CGImage {
+        var px = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w { px[y * w + x] = f(x, y) } }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: CGDataProvider(data: Data(px) as CFData)!,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+    }
+
     static func grey(_ w: Int, _ h: Int) -> CGImage {
         var px = [UInt8](repeating: 0, count: w * h)
         for y in 0..<h { for x in 0..<w {

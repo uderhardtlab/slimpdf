@@ -10,6 +10,51 @@ enum PDFs {
     /// Small pages keep the page comparison quick in unoptimised test builds.
     struct Page { var text: String; var pictures: [Placement] = []; var box = CGRect(x: 0, y: 0, width: 360, height: 300) }
 
+    /// Changes a PDF in place with a piece of MuPDF JavaScript. The script finds the file open as `doc`, and `S(v)`
+    /// to print a value. For kinds of PDF that Apple's own writer never makes.
+    @discardableResult static func edit(_ url: URL, _ script: String) throws -> URL {
+        let folder = url.deletingLastPathComponent(), js = folder.appendingPathComponent("edit-\(UUID().uuidString).js")
+        let out = folder.appendingPathComponent("edited-\(UUID().uuidString).pdf")
+        let whole = """
+        var doc = Document.openDocument(scriptArgs[0]);
+        function S(v) { return (v === null || v === undefined) ? "null" : String(v); }
+        function eachPicture(f) {
+          for (var i = 1, n = doc.countObjects(); i < n; i++) {
+            var o = doc.newIndirect(i, 0);
+            if (o.isStream() && S(o.get("Subtype")) == "/Image" && S(o.get("ImageMask")) != "true") f(o, i);
+          }
+        }
+        \(script)
+        doc.save(scriptArgs[1], "compress=yes");
+        """
+        try whole.write(to: js, atomically: true, encoding: .utf8)
+        let run = try ProcessRunner.run(Movies.tools.mutool, ["run", js.path, url.path, out.path])
+        guard run.status == 0, FileManager.default.fileExists(atPath: out.path) else { throw SlimError.checkFailed("the test PDF could not be edited: \(run.stderr)") }
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: out, to: url)
+        try? FileManager.default.removeItem(at: js)
+        return url
+    }
+
+    /// Turns every soft mask into a hard one: a 1-bit stencil under /Mask, as older PDF writers store cut-outs.
+    static let hardMasks = """
+    eachPicture(function (o) {
+      if (S(o.get("SMask")) == "null") return;
+      var pix = doc.loadImage(o).getMask().toPixmap(), w = pix.getWidth(), h = pix.getHeight(), buf = new Buffer();
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x += 8) {
+          var b = 0;
+          for (var k = 0; k < 8; k++) b = (b << 1) | ((x + k >= w || pix.getSample(x + k, y, 0) < 128) ? 1 : 0);   // 1 hides
+          buf.writeByte(b);
+        }
+      }
+      var d = doc.newDictionary();
+      d.put("Type", doc.newName("XObject")); d.put("Subtype", doc.newName("Image"));
+      d.put("Width", w); d.put("Height", h); d.put("ImageMask", true); d.put("BitsPerComponent", 1);
+      o.delete("SMask"); o.put("Mask", doc.addStream(buf, d));
+    });
+    """
+
     /// A real PDF made by CoreGraphics: one line of text per page plus pictures.
     @discardableResult
     static func make(_ url: URL, _ pages: [Page], password: String? = nil) -> URL {
@@ -143,32 +188,273 @@ final class ShrunkPDF: @unchecked Sendable {
         #expect(!exists(out))
     }
 
-    @Test func testGuardFailureRetriesGentlerThenThrows() {
+    // A page that fails the look-alike check costs only its own pictures, never the whole copy.
+    @Test func testAFailingPageGetsItsOwnPicturesBackAndTheRestStaysSmall() throws {
         let t = TempDir()
         let input = PDFs.pictureHeavy(t.url.appendingPathComponent("in.pdf")), out = t.url.appendingPathComponent("o.pdf")
-        let calls = Locked<Int>(0)
-        let bad: PDFHandler.Comparer = { _, _ in calls.update { $0 += 1 }; return Similarity(mean: 0.5, worst: 0.1) }
-        #expect(throws: SlimError.qualityNotMet) {
-            try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")), compare: bad)
+        let asked = Locked<[[Int]]>([])
+        let pageTwoFailsOnce: PDFHandler.PageCheck = { _, _, pages in
+            let n: Int = asked.update { $0.append(pages); return $0.count }
+            return n == 1 ? [2] : []
         }
-        #expect(calls.value == 2)          // Balanced, then once more at Gentle
-        #expect(!exists(out))
-        #expect(throws: SlimError.qualityNotMet) {
-            try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .gentle, tools: Movies.tools, workFolder: t.sub("w2")), compare: bad)
-        }
-        #expect(calls.value == 3)          // nothing gentler than Gentle
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")), check: pageTwoFailsOnce)
+        // First every page with a changed picture is looked at, then only the page that failed.
+        #expect(asked.value.count == 2 && asked.value[0].contains(1) && asked.value[0].contains(2) && asked.value[1] == [2])
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv")).sorted { $0.w > $1.w }
+        // Page 2 shows the 600 pixel picture: it is back as it was (not a JPEG). The big photo of page 1 is still shrunk.
+        #expect(after.count == 2 && after[0].w == 600 && after[0].filter != "/DCTDecode")
+        #expect(after[1].w == 400 && after[1].filter == "/DCTDecode")
+        #expect(report.items.filter { $0.action == .shrunk }.count == 1)
+        #expect(report.items.contains { $0.action == .kept(reason: "page check") })
+        #expect(PDFHandler.marker(of: out) == .balanced)
+        #expect(size(out) < size(input))
     }
 
-    @Test func testGentlerRetryThatPassesIsKeptAndMarkedGentle() throws {
+    @Test func testAPageThatStaysDifferentWithItsOwnPicturesIsAnError() {
         let t = TempDir()
         let input = PDFs.pictureHeavy(t.url.appendingPathComponent("in.pdf")), out = t.url.appendingPathComponent("o.pdf")
-        let calls = Locked<Int>(0)
-        let once: PDFHandler.Comparer = { _, _ in
-            let n: Int = calls.update { $0 += 1; return $0 }
-            return n == 1 ? Similarity(mean: 0.5, worst: 0.1) : Similarity(mean: 1, worst: 1)
+        let alwaysPageThree: PDFHandler.PageCheck = { _, _, _ in [3] }      // page 3 has no picture at all
+        #expect(throws: SlimError.checkFailed("a page looks different")) {
+            try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")), check: alwaysPageThree)
         }
-        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")), compare: once)
-        #expect(PDFHandler.marker(of: out) == .gentle)
+        #expect(!exists(out))
+    }
+
+    @Test func testEveryPageWithAChangedPictureIsChecked() throws {
+        let t = TempDir()
+        // 30 pages. Pictures only on pages 13 and 16, which the even spread of 12 pages misses.
+        #expect(!PDFCompare.sampledPages(of: 30).contains(13) && !PDFCompare.sampledPages(of: 30).contains(16))
+        let photo = Pictures.image(.photo, 900, 675)
+        var pages = (1...30).map { PDFs.Page(text: "Page \($0)") }
+        for n in [13, 16] { pages[n - 1].pictures = [PDFs.Placement(image: photo, rect: CGRect(x: 20, y: 60, width: 108, height: 81))] }
+        let input = PDFs.make(t.url.appendingPathComponent("long.pdf"), pages), out = t.url.appendingPathComponent("o.pdf")
+        let asked = Locked<[Int]>([])
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w"))) { _, _, pages in
+            asked.update { $0 = pages }
+            return []
+        }
+        #expect(asked.value.contains(13) && asked.value.contains(16) && asked.value.contains(1) && asked.value.contains(30))
+        #expect(asked.value == asked.value.sorted() && Set(asked.value).count == asked.value.count)
+    }
+
+    @Test func testNoMoreThan120PicturePagesAreCheckedPlusTheSpread() throws {
+        func change(_ pages: [Int]) throws -> PDFHandler.Change {
+            let json = #"{"obj":7,"w":10,"h":10,"tw":5,"th":5,"ppi":600,"filter":"/FlateDecode","comps":3,"bytes":100,"pages":\#(pages)}"#
+            return PDFHandler.Change(picture: try JSONDecoder().decode(PDFPicture.self, from: Data(json.utf8)), replacements: [])
+        }
+        let all = PDFHandler.pagesToCheck([try change(Array(1...500))], of: 500)
+        #expect(all.count <= PDFHandler.maxCheckedPicturePages + PDFCompare.maxPages && all.count >= PDFHandler.maxCheckedPicturePages)
+        #expect(all.first == 1 && all.last == 500 && all == all.sorted() && Set(all).count == all.count)
+        // Page numbers a broken file might claim are ignored.
+        #expect(PDFHandler.pagesToCheck([try change([0, 3, 99])], of: 5) == [1, 2, 3, 4, 5])
+    }
+
+    // The fault behind "could not be made smaller": a see-through picture got dark rims when it was made smaller.
+    @Test func testSeeThroughPictureKeepsCleanEdges() throws {
+        let t = TempDir()
+        // Pale discs on a see-through ground. Where nothing shows, the file stores black.
+        let art = Pictures.make(1800, 1350, alpha: true) { x, y in
+            let dx = Double(x % 300) - 150, dy = Double(y % 300) - 150
+            return dx * dx + dy * dy < 110 * 110 ? (250, 240, 170, 255) : (0, 0, 0, 0)
+        }
+        let place = CGRect(x: 40, y: 60, width: 216, height: 162)                // 600 per inch
+        let input = PDFs.make(t.url.appendingPathComponent("art.pdf"), [PDFs.Page(text: "Figure", pictures: [PDFs.Placement(image: art, rect: place)])])
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        #expect(before.count == 1 && before[0].maskObj != nil)                   // stored as a picture plus a mask
+        let out = t.url.appendingPathComponent("o.pdf")
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")))
+        #expect(report.items.contains { $0.action == .shrunk })
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.count == 1 && after[0].w == 600 && after[0].h == 450)      // 200 per inch
+        // The mask went down with the picture.
+        #expect(after[0].mw == 600 && after[0].mh == 450)
+        // On the white page nothing may be darker than the pale discs.
+        let darkestBefore = try darkest(input, in: place), darkestAfter = try darkest(out, in: place)
+        #expect(darkestBefore > 200)
+        #expect(darkestAfter >= darkestBefore - 12)
+        let s = try PDFCompare.compare(input, out)
+        #expect(s.mean > 0.98 && s.worst > 0.9)
+    }
+
+    /// The darkest green value Apple's renderer draws inside `rect` (in page units, origin bottom left) on page 1.
+    private func darkest(_ url: URL, in rect: CGRect) throws -> Int {
+        let doc = try #require(CGPDFDocument(url as CFURL)), page = try #require(doc.page(at: 1))
+        let image = try #require(PDFCompare.render(page))
+        let box = page.getBoxRect(.cropBox), k = Double(image.width) / Double(box.width)
+        let px = Pictures.bytes(of: image)
+        var low = 255
+        let x0 = Int(Double(rect.minX) * k) + 2, x1 = Int(Double(rect.maxX) * k) - 2
+        let y0 = Int(Double(box.height - rect.maxY) * k) + 2, y1 = Int(Double(box.height - rect.minY) * k) - 2
+        for y in y0..<y1 { for x in x0..<x1 { low = min(low, Int(px[(y * image.width + x) * 4 + 1])) } }
+        return low
+    }
+
+    @Test func testSeeThroughPictureThatOnlyBecomesAJPEGKeepsItsMask() throws {
+        let t = TempDir()
+        // A photo with a soft round edge, shown at 200 per inch: no fewer pixels at Balanced, but JPEG instead of lossless.
+        let base = Pictures.image(.photo, 600, 450)
+        let photo = Pictures.bytes(of: base)
+        let cut = Pictures.make(600, 450, alpha: true) { x, y in
+            let d = ((Double(x) - 300) * (Double(x) - 300) + (Double(y) - 225) * (Double(y) - 225)).squareRoot()
+            let a = UInt8(max(0, min(255, (200 - d) * 12)))
+            let i = (y * 600 + x) * 4
+            return (photo[i], photo[i + 1], photo[i + 2], a)
+        }
+        let input = PDFs.make(t.url.appendingPathComponent("cut.pdf"), [PDFs.Page(text: "Cut-out", pictures: [
+            PDFs.Placement(image: cut, rect: CGRect(x: 40, y: 60, width: 216, height: 162))])])
+        let out = t.url.appendingPathComponent("o.pdf")
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")))
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.count == 1 && after[0].w == 600 && after[0].filter == "/DCTDecode")
+        #expect(after[0].mw == 600 && after[0].maskBytes == before[0].maskBytes)     // the mask is untouched
+        let s = try PDFCompare.compare(input, out)
+        #expect(s.mean > 0.98 && s.worst > 0.9)
+    }
+
+    /// Pale discs on a see-through ground, 900x675 shown at 600 per inch. Where nothing shows, the file stores black.
+    private func discs(_ t: TempDir, _ name: String) -> (url: URL, place: CGRect) {
+        let art = Pictures.make(900, 675, alpha: true) { x, y in
+            let dx = Double(x % 150) - 75, dy = Double(y % 150) - 75
+            return dx * dx + dy * dy < 55 * 55 ? (250, 240, 170, 255) : (0, 0, 0, 0)
+        }
+        let place = CGRect(x: 40, y: 60, width: 108, height: 81)
+        return (PDFs.make(t.url.appendingPathComponent(name), [PDFs.Page(text: "Figure", pictures: [PDFs.Placement(image: art, rect: place)])]), place)
+    }
+
+    // Older writers cut a picture out with a 1-bit stencil instead of a soft mask. Same fault, same cure; the stencil stays.
+    @Test func testPictureBehindAHardMaskGetsSmallerWithCleanEdges() throws {
+        let t = TempDir()
+        let (input, place) = discs(t, "hard.pdf")
+        try PDFs.edit(input, PDFs.hardMasks)
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        #expect(before.count == 1 && before[0].skip == nil && before[0].maskObj != nil && before[0].maskPlain == false)
+        let out = t.url.appendingPathComponent("o.pdf")
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")))
+        #expect(report.items.contains { $0.action == .shrunk })
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.count == 1 && after[0].w == 300 && after[0].h == 225)                       // 200 per inch
+        #expect(after[0].mw == 900 && after[0].mh == 675 && after[0].maskBytes == before[0].maskBytes)   // the stencil is untouched
+        let darkestBefore = try darkest(input, in: place), darkestAfter = try darkest(out, in: place)
+        #expect(darkestBefore > 200)
+        #expect(darkestAfter >= darkestBefore - 12)
+        let s = try PDFCompare.compare(input, out)
+        #expect(s.mean > 0.98 && s.worst > 0.9)
+    }
+
+    // A page may draw the mask itself, as a grey picture. Then it is not only a mask, and must keep its pixels.
+    @Test func testAMaskThatAPageAlsoDrawsIsLeftAsItIs() throws {
+        let t = TempDir()
+        let (input, _) = discs(t, "drawn.pdf")
+        try PDFs.edit(input, """
+        eachPicture(function (o) {
+          var m = o.get("SMask");
+          if (S(m) == "null") return;
+          var page = doc.findPage(0), res = page.get("Resources"), xo = res.get("XObject");
+          xo.put("MaskDrawn", m);
+          var buf = new Buffer(); buf.write("q 144 0 0 108 180 150 cm /MaskDrawn Do Q\\n");
+          var extra = doc.addStream(buf, doc.newDictionary()), old = page.get("Contents"), all = doc.newArray();
+          if (old.isArray()) { for (var i = 0; i < old.length; i++) all.push(old.get(i)); } else all.push(old);
+          all.push(extra);
+          page.put("Contents", all);
+        });
+        """)
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        let picture = try #require(before.first { $0.maskObj != nil }), maskObj = try #require(picture.maskObj)
+        #expect(picture.skip == nil && picture.maskPlain == false)
+        // Drawn at 450 per inch, the mask would be a candidate of its own if it were an ordinary picture.
+        let asPicture = try #require(before.first { $0.obj == maskObj })
+        #expect(asPicture.skip == "mask" && asPicture.ppi > 300)
+        let out = t.url.appendingPathComponent("o.pdf")
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")))
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        let small = try #require(after.first { $0.maskObj != nil })
+        #expect(small.w == 300 && small.mw == 900 && small.mh == 675)
+    }
+
+    // A /Mask entry must name a 1-bit stencil. Anything else there is not understood, so the picture is left alone.
+    @Test func testPictureWithAnOddMaskEntryIsLeftAlone() throws {
+        let t = TempDir()
+        let (input, _) = discs(t, "odd.pdf")
+        try PDFs.edit(input, """
+        eachPicture(function (o) {
+          var m = o.get("SMask");
+          if (S(m) == "null") return;
+          o.delete("SMask"); o.put("Mask", m);
+        });
+        """)
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        #expect(before.count == 1 && before[0].skip == "mask")
+    }
+
+    // A mask that reads its numbers the other way round is rare. Such a picture is left alone rather than guessed at.
+    @Test func testPictureWhoseMaskHasItsOwnDecodeIsLeftAlone() throws {
+        let t = TempDir()
+        let (input, _) = discs(t, "decode.pdf")
+        try PDFs.edit(input, """
+        eachPicture(function (o) {
+          var m = o.get("SMask");
+          if (S(m) == "null") return;
+          var a = doc.newArray(); a.push(1); a.push(0); m.put("Decode", a);
+        });
+        """)
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        #expect(before.count == 1 && before[0].skip == "mask-decode")
+        let out = t.url.appendingPathComponent("o.pdf")
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")))
+        #expect(!report.items.contains { $0.action == .shrunk })
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.count == 1 && after[0].w == 900 && after[0].mw == 900)
+    }
+
+    // A smaller mask over a picture that kept its size would show what the old mask hid.
+    @Test func testAMaskIsOnlyStoredAnewTogetherWithItsPicture() throws {
+        let t = TempDir()
+        let (input, _) = discs(t, "pair.pdf")
+        let rec = try #require(try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0")).first)
+        let maskObj = try #require(rec.maskObj)
+        let folder = t.sub("files")
+        func rows(_ image: CGImage, _ comps: Int, _ name: String) throws -> String {
+            let data = try #require(ImageCodec.png(image).flatMap { PDFHandler.packedRows(ofPNG: $0, components: comps, width: image.width, height: image.height) })
+            let url = folder.appendingPathComponent(name)
+            try data.write(to: url)
+            return url.path
+        }
+        let smallMask = try rows(Pictures.plane(300, 225) { x, _ in x < 150 ? 255 : 0 }, 1, "mask.flate")
+        let smallPicture = try rows(Pictures.make(300, 225) { _, _ in (250, 240, 170, 255) }, 3, "picture.flate")
+        let empty = folder.appendingPathComponent("empty.flate")
+        try Data().write(to: empty)
+        let context = HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w"))
+        func apply(_ picture: String, _ name: String) throws -> [Int: PDFHandler.Applied] {
+            try PDFHandler.apply([
+                PDFHandler.Replacement(obj: rec.obj, file: picture, kind: "flate", w: 300, h: 225, comps: 3),
+                PDFHandler.Replacement(obj: maskObj, file: smallMask, kind: "flate", w: 300, h: 225, comps: 1, after: rec.obj),
+            ], input: input, output: t.url.appendingPathComponent(name), level: .balanced, folder: t.sub("a-" + name), context: context)
+        }
+        let failed = try apply(empty.path, "failed.pdf")
+        #expect(failed[rec.obj]?.replaced == false && failed[maskObj]?.replaced == false)
+        let kept = try PDFHandler.inventory(t.url.appendingPathComponent("failed.pdf"), tools: Movies.tools, workFolder: t.sub("inv1"))
+        #expect(kept.first?.w == 900 && kept.first?.mw == 900)
+        let worked = try apply(smallPicture, "worked.pdf")
+        #expect(worked[rec.obj]?.replaced == true && worked[maskObj]?.replaced == true)
+    }
+
+    @Test func testHeavyJPEGIsSavedAgainAtItsOwnSize() throws {
+        let t = TempDir()
+        // A JPEG saved at top quality, shown at 200 per inch: too few pixels to drop any, but far more bytes than it needs.
+        let heavy = try #require(ImageCodec.jpeg(Pictures.image(.photo, 800, 600), quality: 1.0, fullChroma: true))
+        let image = try #require(ImageCodec.decode(heavy))
+        let input = PDFs.make(t.url.appendingPathComponent("heavy.pdf"), [PDFs.Page(text: "Photo", pictures: [
+            PDFs.Placement(image: image, rect: CGRect(x: 20, y: 20, width: 288, height: 216))])])
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        try #require(before.count == 1 && before[0].filter == "/DCTDecode")
+        let out = t.url.appendingPathComponent("o.pdf")
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")))
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.count == 1 && after[0].w == 800 && after[0].h == 600 && after[0].filter == "/DCTDecode")
+        #expect(after[0].bytes < before[0].bytes * 7 / 10)
+        let s = try PDFCompare.compare(input, out)
+        #expect(s.mean > 0.98 && s.worst > 0.9)
     }
 
     // Review Focus 2
@@ -249,6 +535,53 @@ final class ShrunkPDF: @unchecked Sendable {
         }
         let s = try PDFCompare.compare(doc("a.pdf", .photo), doc("b.pdf", .flat))
         #expect(s.worst < 0.5)
+    }
+
+    // Apple's renderer draws a JPEG and a lossless picture of the same pixels differently when it draws them small.
+    // The check must not take that for damage.
+    @Test func testSamePixelsStoredAsJPEGStillMatch() throws {
+        // Bright threads and grain on black, detail down to single pixels, like a microscope picture.
+        let fine = Pictures.make(900, 900) { x, y in
+            var hash = UInt32(truncatingIfNeeded: x &* 73856093 ^ y &* 19349663)
+            hash ^= hash >> 13; hash = hash &* 0x5bd1e995; hash ^= hash >> 15
+            let thread = (x + 2 * y) % 23 < 2 || (3 * x - y + 4000) % 31 < 2
+            let v = UInt8(min(255, (thread ? 190 : 15) + Int(hash % 60)))
+            return (v, v, v, 255)
+        }
+        let jpeg = try #require(ImageCodec.jpeg(fine, quality: 1.0, fullChroma: true)), asJPEG = try #require(ImageCodec.decode(jpeg))
+        func doc(_ name: String, _ image: CGImage) -> URL {
+            PDFs.make(t.url.appendingPathComponent(name), [PDFs.Page(text: "Same words", pictures: [
+                PDFs.Placement(image: image, rect: CGRect(x: 20, y: 20, width: 208, height: 208))])])      // 311 per inch
+        }
+        let a = doc("lossless.pdf", fine), b = doc("jpeg.pdf", asJPEG)
+        let kinds = try [a, b].map { try PDFHandler.inventory($0, tools: Movies.tools, workFolder: t.sub("i-" + $0.lastPathComponent)).first?.filter }
+        try #require(kinds == ["/FlateDecode", "/DCTDecode"])
+        let s = try PDFCompare.compare(a, b)
+        #expect(s.mean > 0.99 && s.worst > 0.9)
+        // The page check itself asks for both ways of drawing the page, too.
+        #expect(try PDFCompare.failingPages(a, b, pages: [1]) { $0.mean > 0.99 && $0.worst > 0.9 } == [])
+    }
+
+    @Test func testPagesWhoseSizesDifferByAHairAreStillCompared() throws {
+        // 841.92 points is exactly 1754 pixels. A copy whose number is a hair larger must not count as another page size.
+        func doc(_ name: String, _ height: Double) -> URL {
+            PDFs.make(t.url.appendingPathComponent(name), [PDFs.Page(text: "A4", box: CGRect(x: 0, y: 0, width: 595.2, height: height))])
+        }
+        let a = doc("a.pdf", 841.92), b = doc("b.pdf", 841.9201)
+        #expect(PDFHandler.pagesMatch(a, b))
+        let s = try PDFCompare.compare(a, b)
+        #expect(s.mean > 0.99 && s.worst > 0.9)
+    }
+
+    @Test func testFailingPagesNamesOnlyThePagesThatDiffer() throws {
+        func doc(_ name: String, _ second: Pattern) -> URL {
+            PDFs.make(t.url.appendingPathComponent(name), [.photo, second, .photo].map { p in
+                PDFs.Page(text: "Same words", pictures: [PDFs.Placement(image: Pictures.image(p, 600, 450), rect: CGRect(x: 20, y: 20, width: 320, height: 240))]) })
+        }
+        let a = doc("a.pdf", .photo), b = doc("b.pdf", .flat)
+        #expect(try PDFCompare.failingPages(a, b, pages: [1, 2, 3]) { $0.worst >= 0.8 } == [2])
+        #expect(try PDFCompare.failingPages(a, b, pages: [1, 3]) { $0.worst >= 0.8 } == [])
+        #expect(try PDFCompare.failingPages(a, a, pages: [1, 2, 3]) { $0.worst >= 0.8 } == [])
     }
 
     @Test func testDifferentPageCountsThrow() {

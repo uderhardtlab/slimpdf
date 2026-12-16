@@ -25,7 +25,7 @@ import Testing
 
     @Test func testMessagesArePlain() {
         let all: [SlimError] = [.unsupported, .passwordProtected, .signedPDF, .damaged, .oldKeynote, .notEnoughDiskSpace(needed: 3_000_000_000),
-                                .cannotWrite(folder: URL(fileURLWithPath: "/x")), .checkFailed("detail"), .qualityNotMet,
+                                .cannotWrite(folder: URL(fileURLWithPath: "/x")), .checkFailed("detail"),
                                 .toolFailed("ffmpeg exit 1"), .cancelled]
         for e in all {
             let m = e.plainMessage

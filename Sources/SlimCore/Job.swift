@@ -84,7 +84,6 @@ public enum SlimError: Error, Equatable, Sendable {
     case notEnoughDiskSpace(needed: Int64)
     case cannotWrite(folder: URL)
     case checkFailed(String)
-    case qualityNotMet
     case toolFailed(String)
     case cancelled
 
@@ -100,7 +99,6 @@ public enum SlimError: Error, Equatable, Sendable {
         case .notEnoughDiskSpace(let needed): return "Not enough free disk space. About \(ByteFormat.string(needed)) is needed."
         case .cannotWrite: return "The copy could not be saved in this folder."
         case .checkFailed: return "The smaller copy did not pass the safety check, so it was not kept."
-        case .qualityNotMet: return "This file could not be made smaller without visible loss."
         case .toolFailed: return "A built-in tool failed. Your original is untouched."
         case .cancelled: return "Stopped."
         }

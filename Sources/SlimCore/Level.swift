@@ -20,15 +20,6 @@ public enum Level: String, CaseIterable, Sendable {
                                  guardMeanSSIM: 0.96, guardWorstSSIM: 0.88, movieGuardMean: 0.96, movieGuardP5: 0.94)
         }
     }
-
-    /// The next gentler level, or nil for the gentlest.
-    public var gentler: Level? {
-        switch self {
-        case .strong: return .balanced
-        case .balanced: return .gentle
-        case .gentle: return nil
-        }
-    }
 }
 
 public struct LevelSettings: Sendable, Equatable {

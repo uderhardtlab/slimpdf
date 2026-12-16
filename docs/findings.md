@@ -547,3 +547,200 @@ passed on that state. The installed app, with its own packed engines, was given 
 MagNet deck: its copy is byte-identical to the command-line copy above (462,979,147
 bytes, 137 s). Stefan gave the OK before looking at the two copies himself, so point 8
 stays open.
+
+## PDFs that Slim gave up on: see-through pictures and the page check (2026-12-16)
+
+Stefan kept getting "This file could not be made smaller without visible loss." Adobe
+shrinks the same files. Slim 1.2 was run at Balanced over the 66 PDFs in his Desktop and
+Downloads folders to find out why (copies went to a scratch folder):
+
+| outcome | files |
+|---|---|
+| smaller copy | 16 |
+| "already small" | 47, of them 13 larger than 1 MB |
+| "could not be made smaller without visible loss" | 2 (15 MB and 35 MB) |
+| digitally signed, left alone | 1 |
+
+### Cause 1, a real flaw: see-through pictures got dark rims
+
+A PDF stores a see-through picture as opaque colour plus a mask that says what shows.
+Where the mask hides a pixel the colour can be anything. Keynote, PowerPoint and LaTeX
+exports store black there. Slim resized the colour alone. At the edge of every shape the
+hidden black was mixed into the pixels that show, so letters and lines got a dark rim.
+The mask itself was left at its old size.
+
+- Slide export, page 10 (a diagram of 2720x1928 with a mask, 453 pixels per inch, down
+  to 200): page score 0.459, limit 0.80. Zoomed to 400 percent the copy's letters have a
+  dark outline. At normal size it is hard to see, and the check was right to refuse it.
+- The thesis (137 pages, 35 MB): 31 of its pictures are see-through and hold 33.3 of
+  the 35 MB. 24 pages failed at Balanced, 11 at Gentle.
+- The smaller picture itself is placed correctly: measured shift against an ideal
+  resize 0.00 pixels.
+
+Fix: `Cutout`. Colour and mask are resized as one picture, each colour weighted by how
+much of it shows, and the mask goes down with the picture. Hidden pixels then take the
+colour of the nearest showing pixels, so neither a resize nor a JPEG has an edge to
+smear. This also holds for a see-through picture that keeps its size and only becomes a
+JPEG. A hard mask (a 1-bit picture under `/Mask`) is read the same way and is itself left
+as it is. Still left alone: a colour that stands for "see-through" (`/Mask` as numbers),
+and colour already mixed with a backdrop (`/Matte`).
+
+### Cause 2, a false alarm: the page check tripped over how pages are drawn
+
+The second try, one level gentler, failed on another page of the slide export (score
+0.787). On that page two microscope pictures had only changed from lossless to JPEG, at
+the same pixel size.
+
+- The stored pixels of original and copy differ by at most 8 of 255 (mean 0.9).
+- Drawn by Apple's renderer at the check's 150 per inch they differ by up to 132.
+- Drawn at 600 per inch and averaged down to 150, by up to 46, score 0.984.
+
+Apple's renderer draws a JPEG that it has to shrink differently from a lossless picture
+of the same pixels. The check took that for damage. A test now pins it
+(`testSamePixelsStoredAsJPEGStillMatch`).
+
+Drawing every page twice as large and averaging down removes this false alarm, but has
+one of its own: a picture stored below 300 per inch is enlarged by the renderer, softly,
+so a crisp flat drawing brought down to 200 per inch scored 0.737 against its original
+(0.95 and more when drawn directly).
+
+| page | drawn directly at 150 | drawn at 300, averaged to 150 |
+|---|---|---|
+| same pixels, now JPEG (false alarm) | 0.787 | 0.985 |
+| dark rims (real flaw) | 0.459 | 0.475 |
+| flat drawing, 1200 down to 200 per inch (fine) | above 0.95 | 0.737 |
+
+**Ruling:** a page passes when it matches in the direct drawing, or else in the larger
+one. Real damage shows in both. Each quirk shows in one. The limits (mean 0.96, worst
+0.80) are unchanged.
+
+### Cause 3: page sizes that differ by a rounding hair
+
+A page of 841.92 points is exactly 1754 pixels high at 150 per inch. The copy's number
+came out a hair different, one file rounded up to 1755, and the two drawings could not
+be compared. That counted as a failed page. Both files are now drawn at the pixel size
+of the original's page.
+
+### What a failed page costs now
+
+Before: the whole file was made again one level gentler, and after a second failure no
+copy was written. Now the pictures of the failing pages go back to their originals and
+everything else stays small. Only a page that still looks different with its own
+pictures is an error, because then something other than a picture went wrong.
+
+The check also looks at more pages. Before: 12 pages spread over the file. Now: every
+page that shows a changed picture (up to 120, spread evenly beyond that) plus the 12.
+
+### JPEGs that keep their pixels
+
+Until now a JPEG was only touched when it got fewer pixels. Measured under the quality
+guard, saving such JPEGs again at their own size:
+
+| file | JPEGs | bits per pixel | Gentle | Balanced | Strong |
+|---|---|---|---|---|---|
+| a talk exported from PowerPoint | 103, 10 MB | about 1 | 0 % | 0 % | 0 % |
+| a journal paper from 2001 | 10, 2.7 MB | 2 to 9 | -23 % | -51 % | -58 % |
+| a lab update with photos | 10, 1.7 MB | 1 to 2 | 0 % | 0 % | -2 % |
+| a scanned paper from 1973 | 8, 2.3 MB | under 2 | 0 % | 0 % | 0 % |
+
+**Ruling:** a JPEG that keeps its pixels is saved again only when it holds 2.5 bits per
+pixel or more (the line already used for decks) and comes out a quarter smaller. Light
+JPEGs cannot gain anything without visible loss. That is where Adobe's "Reduce File
+Size" goes further: it accepts the loss.
+
+### What fills the files Slim still calls "already small"
+
+| kind of picture | example | bytes | state |
+|---|---|---|---|
+| four-ink (CMYK) JPEG, mostly with a mixed-in mask | a grant proposal, 5.0 of 7.8 MB | large | not handled yet |
+| palette pictures over four-ink or spot colours | a product brochure, 5.8 of 8 MB | large | not handled yet |
+| light JPEGs at low resolution | the PowerPoint talk, 10.4 of 12.5 MB | large | no gain without visible loss |
+| 1-bit scans (fax coding) | old journal scans | 1 to 2 MB | already compact |
+| lossless pictures behind a hard mask | a preprint, 4.7 of 5.3 MB | large | read since this change, see below |
+
+### Result after the fix, before the independent review
+
+The same 66 PDFs at Balanced:
+
+| outcome | version 1.2 | version 1.3 |
+|---|---|---|
+| smaller copy | 16 | 19 |
+| "already small" | 47 | 46 |
+| "could not be made smaller without visible loss" | 2 | 0 |
+| digitally signed, left alone | 1 | 1 |
+
+| file | version 1.2 | version 1.3 |
+|---|---|---|
+| the thesis, 35 MB | gave up | 13 MB (-63 %), 31 of 33 pictures smaller, 24 s |
+| the slide export, 15 MB | gave up | 4.4 MB (-71 %), 16 of 22 pictures smaller, 4 s |
+| the same slides, exported once more | 8.8 MB (-43 %) | 5.0 MB (-67 %) |
+| a journal paper from 2001, 2.9 MB | already small | 1.6 MB (-46 %), 7 of 10 JPEGs saved again |
+| a form, 688 KB | 502 KB | 472 KB |
+
+- No file came out larger and none lost its copy. The other 60 results are the same to the byte.
+- Page check of the new copies, lowest "worst spot" per file: slide export 0.972, its
+  second export 0.984, journal paper 0.977. The thesis had no failing page among the 39
+  that were checked. In these four files no picture had to be given back.
+- The page that had scored 0.459 (dark rims) now scores 0.972. Drawn at 600 per inch
+  next to the original, the letters are softer, as 200 against 423 pixels per inch must
+  be, and have no rim.
+- A first version of the see-through step did its sums at 8 bits. A pixel that barely
+  shows then came back with a colour that was off by up to 16 of 255, and the hidden
+  pixels inherited it. Nothing of that could be seen, but the noise cost storage: a flat
+  drawing came out larger than its original. The sums are now done at 16 bits.
+- The preprint with hard masks is read now, but stays "already small": its figures are
+  plots and text at 150 to 200 pixels per inch, and the quality guard refuses to turn
+  them into JPEGs. That is the guard doing its job.
+- Tests: 334 pass (316 before).
+
+### After the independent review (same day)
+
+A second reader went through the change and found two real faults. Both were confirmed
+with a test that failed first.
+
+1. **A bright rim inside hard edges.** The weighted resize held its sums at 16 bits with
+   full scale 65025 of 65535. Next to a hard mask edge the resize overshoots by up to
+   5 percent. The mask sum was cut off, the colour sums mostly were not, and the division
+   gave a colour up to 12 of 255 too bright (pale discs, three times smaller: 816 of
+   17,386 showing pixels off by more than 2). With full scale at half the range the
+   largest error is 2. The old tests missed it because their edge fell exactly on a pixel
+   boundary of the smaller picture.
+2. **A mask that a page also draws as a picture.** The mask was resized for the picture
+   it masks and then showed blurred where the page draws it. Such a mask now keeps its
+   pixels, and is never taken as an ordinary picture either.
+
+A third fault showed while fixing the first. The JPEG check compared the whole picture,
+hidden parts included. Measured on a photo with a soft round edge, stored by Apple's PDF
+writer (which leaves coarse colours in pixels that barely show):
+
+| how hidden pixels are filled | JPEG check on the whole picture |
+|---|---|
+| from every pixel that shows, however faintly | passes at quality 0.87, 80 KB |
+| from pixels that show 12 percent or more, faint ones keep their colour | fails at every quality (worst spot 0.87 to 0.92) |
+| same, and the check looks only at what shows | passes: a JPEG of 66 KB in place of 356 KB |
+
+The faint ring is two pixels wide and adds at most 2 of 255 to what the page shows, yet
+it decided the verdict. The check now compares picture and JPEG as they show through the
+mask, on white and on black, and counts only regions where something shows. Large hidden
+areas used to lift the average too; they no longer do.
+
+### Result of the final code (version 1.3 as installed)
+
+- Tests: 343 pass (334 before the review, 316 before this work).
+- The same 66 PDFs at Balanced: 19 smaller copies, 46 "already small", 1 signed, none
+  refused, no error, no copy as large as its original. That is the outcome from before
+  the review fixes, file by file.
+- 14 of the 19 copies are the same to the byte as before the review fixes. The other five
+  moved by 1.4 percent at most: the slide export 4.40 MB (was 4.42), its second export
+  4.97 MB (was 5.04), the thesis 13.14 MB (was 13.07), the form and the poster by less
+  than 400 bytes.
+- Slide export: 17 of 22 pictures smaller (16 before), all 11 pages scored again, lowest
+  worst spot 0.973 (page 10, the one with the former dark rims).
+- Thesis: 31 of 33 pictures smaller, 39 pages checked, none failed, 18 s.
+- Looked at next to the original: page 10 of the slide export at 600 per inch and a page
+  of box plots in the thesis at 300 per inch. Softer lettering, as fewer pixels must give.
+  No dark rim and no bright rim.
+
+To see what Slim makes of each picture of a PDF, and how the page check scores a copy:
+`SLIM_PDF_PICTURES=<file> swift test -c release --filter explainEachPictureOfAPDF` and
+`SLIM_PDF_EXPLAIN=<file> [SLIM_TRY_OUT=<folder>] swift test -c release --filter explainThePageCheckOfAPDF`.

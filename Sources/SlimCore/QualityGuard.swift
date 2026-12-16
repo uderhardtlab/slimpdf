@@ -17,7 +17,10 @@ public enum QualityGuard {
     /// Colour pictures are scored per red, green and blue channel and the lowest channel counts,
     /// so damage to colour detail is seen even when brightness is unchanged.
     /// `b` is compared at the size of `a`.
-    public static func compare(_ a: CGImage, _ b: CGImage) -> Similarity {
+    public static func compare(_ a: CGImage, _ b: CGImage) -> Similarity { compare(a, b, counts: nil) }
+
+    /// `counts` says whether the window at x, y with the given width and height takes part. Without it all do.
+    static func compare(_ a: CGImage, _ b: CGImage, counts: ((Int, Int, Int, Int) -> Bool)?) -> Similarity {
         let w = a.width, h = a.height
         guard w > 0, h > 0 else { return Similarity(mean: 1, worst: 1) }
         let grey = a.colorSpace?.model == .monochrome && b.colorSpace?.model == .monochrome
@@ -39,34 +42,36 @@ public enum QualityGuard {
                     while true {
                         var x0 = 0
                         while true {
-                            var sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0
-                            for y in y0..<(y0 + wh) {
-                                var i = (y * w + x0) * stride + c
-                                for _ in 0..<ww {
-                                    let p = Int(A[i]), q = Int(B[i])
-                                    sx += p; sy += q; sxx += p * p; syy += q * q; sxy += p * q
-                                    i += stride
+                            if counts?(x0, y0, ww, wh) ?? true {
+                                var sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0
+                                for y in y0..<(y0 + wh) {
+                                    var i = (y * w + x0) * stride + c
+                                    for _ in 0..<ww {
+                                        let p = Int(A[i]), q = Int(B[i])
+                                        sx += p; sy += q; sxx += p * p; syy += q * q; sxy += p * q
+                                        i += stride
+                                    }
                                 }
+                                let mx = Double(sx) / n, my = Double(sy) / n
+                                let vx = Double(sxx) / n - mx * mx, vy = Double(syy) / n - my * my
+                                let cov = Double(sxy) / n - mx * my
+                                // Structure and contrast as in SSIM. The brightness term of plain SSIM is replaced:
+                                // it scores a shift from 0 to 2 on a black background as 0.62 although nobody can see it,
+                                // and barely reacts in mid-tones. This one ignores up to 2 levels (JPEG rounding)
+                                // and then falls with the shift at any brightness: 4 levels 0.99, 8 levels 0.90.
+                                let shift = max(0, abs(mx - my) - 2) / 18
+                                let s = (2 * cov + c2) / (vx + vy + c2) / (1 + shift * shift)
+                                sum += s
+                                all.append(Float(s))
+                                if max(vx, vy) > 4 { signal.append(Float(s)) }
                             }
-                            let mx = Double(sx) / n, my = Double(sy) / n
-                            let vx = Double(sxx) / n - mx * mx, vy = Double(syy) / n - my * my
-                            let cov = Double(sxy) / n - mx * my
-                            // Structure and contrast as in SSIM. The brightness term of plain SSIM is replaced:
-                            // it scores a shift from 0 to 2 on a black background as 0.62 although nobody can see it,
-                            // and barely reacts in mid-tones. This one ignores up to 2 levels (JPEG rounding)
-                            // and then falls with the shift at any brightness: 4 levels 0.99, 8 levels 0.90.
-                            let shift = max(0, abs(mx - my) - 2) / 18
-                            let s = (2 * cov + c2) / (vx + vy + c2) / (1 + shift * shift)
-                            sum += s
-                            all.append(Float(s))
-                            if max(vx, vy) > 4 { signal.append(Float(s)) }
                             if x0 + ww >= w { break }
                             x0 = min(x0 + step, w - ww)
                         }
                         if y0 + wh >= h { break }
                         y0 = min(y0 + step, h - wh)
                     }
-                    mean = min(mean, sum / Double(all.count))
+                    mean = min(mean, all.isEmpty ? 1 : sum / Double(all.count))
                     worst = min(worst, percentile1(signal.isEmpty ? all : signal))
                 }
             }
@@ -85,13 +90,15 @@ public enum QualityGuard {
     /// Each step first tries the usual halved colour detail, then full colour detail.
     /// Returns nil when no try passes the guard. `guardLevel` sets the thresholds when they should
     /// be stricter than the level's own (pictures shown magnified).
-    public static func guardedJPEG(_ image: CGImage, level: Level, guardLevel: Level? = nil, orientation: Int? = nil) -> Data? {
-        guardedJPEG(image, level: level, guardLevel: guardLevel) { img, q, full in
+    /// `judge` replaces the plain comparison of picture and JPEG, for pictures of which only a part shows.
+    public static func guardedJPEG(_ image: CGImage, level: Level, guardLevel: Level? = nil, orientation: Int? = nil,
+                                   judge: ((CGImage, CGImage) -> Similarity)? = nil) -> Data? {
+        guardedJPEG(image, level: level, guardLevel: guardLevel, judge: judge) { img, q, full in
             ImageCodec.jpeg(img, quality: q, fullChroma: full, orientation: orientation)
         }
     }
 
-    static func guardedJPEG(_ image: CGImage, level: Level, guardLevel: Level? = nil, encode: Encoder) -> Data? {
+    static func guardedJPEG(_ image: CGImage, level: Level, guardLevel: Level? = nil, judge: ((CGImage, CGImage) -> Similarity)? = nil, encode: Encoder) -> Data? {
         let grey = image.colorSpace?.model == .monochrome
         var qualities: [Double] = []
         for k in 0...3 {
@@ -102,7 +109,7 @@ public enum QualityGuard {
         for q in qualities {
             for full in (grey ? [false] : [false, true]) {
                 guard let data = encode(image, q, full), let back = ImageCodec.decode(data) else { continue }
-                if passes(compare(image, back), guardLevel ?? level) { return data }
+                if passes(judge?(image, back) ?? compare(image, back), guardLevel ?? level) { return data }
             }
         }
         return nil

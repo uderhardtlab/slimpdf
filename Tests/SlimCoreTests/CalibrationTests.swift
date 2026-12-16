@@ -223,6 +223,105 @@ import Testing
         PDFs.make(dir.appendingPathComponent("flat.pdf"), [PDFs.Page(text: "Chart", pictures: [PDFs.Placement(image: chart, rect: CGRect(x: 40, y: 100, width: 144, height: 108))])])
     }
 
+    /// SLIM_PDF_EXPLAIN=<file> [SLIM_TRY_LEVEL=balanced] [SLIM_TRY_OUT=<folder>]: print, page by page, how the page
+    /// check scores each copy the handler tries. With SLIM_TRY_OUT every tried copy is kept there to look at.
+    @Test func explainThePageCheckOfAPDF() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["SLIM_PDF_EXPLAIN"] else { return }
+        let level = Level(rawValue: env["SLIM_TRY_LEVEL"] ?? "balanced") ?? .balanced
+        let input = URL(fileURLWithPath: path), work = TempDir("explain")
+        let out = work.url.appendingPathComponent("out.pdf")
+        let context = HandlerContext(level: level, tools: try Tools.locate(), workFolder: work.sub("w"))
+        let keep = env["SLIM_TRY_OUT"].map { URL(fileURLWithPath: $0) }
+        if let keep { try FileManager.default.createDirectory(at: keep, withIntermediateDirectories: true) }
+        var pass = 0
+        let t0 = Date()
+        do {
+            let report = try PDFHandler.shrink(input: input, output: out, context: context) { a, b, pages in
+                pass += 1
+                guard let da = CGPDFDocument(a as CFURL), let db = CGPDFDocument(b as CFURL) else { throw SlimError.damaged }
+                print("CAL try \(pass): \(ByteFormat.string(self.size(a))) -> \(ByteFormat.string(self.size(b))), \(da.numberOfPages) pages, \(pages.count) looked at")
+                var failing: [Int] = []
+                for n in pages {
+                    guard let all = PDFCompare.scores(da, db, page: n), let s = all.max(by: { $0.worst < $1.worst }) else { print("CAL   page \(n): cannot be drawn"); failing.append(n); continue }
+                    let bad = !all.contains(where: PDFHandler.pagePasses)
+                    if bad { failing.append(n) }
+                    if bad || pages.count <= 30 { print("CAL   page \(n) mean \(String(format: "%.4f", s.mean)) worst \(String(format: "%.4f", s.worst))\(bad ? "  FAILS" : "")") }
+                }
+                if let keep {
+                    let copy = keep.appendingPathComponent(input.deletingPathExtension().lastPathComponent + "-try\(pass).pdf")
+                    try? FileManager.default.removeItem(at: copy)
+                    try? FileManager.default.copyItem(at: b, to: copy)
+                }
+                return failing
+            }
+            print("CAL result: \(report.alreadySmall ? "already small" : "copy of \(ByteFormat.string(self.size(out)))") in \(Int(Date().timeIntervalSince(t0))) s")
+            for line in report.plainSummary() { print("CAL   " + line) }
+        } catch { print("CAL result: \(error) in \(Int(Date().timeIntervalSince(t0))) s") }
+    }
+
+    /// SLIM_CALIBRATE_JPEGS=<folder>: what re-encoding each JPEG there at its own size saves under the quality guard.
+    @Test func printSameSizeJPEGGain() throws {
+        guard let dir = ProcessInfo.processInfo.environment["SLIM_CALIBRATE_JPEGS"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)
+            .filter { MediaSniffer.type(of: $0) == .jpeg }.sorted { size($0) > size($1) }
+        var old: Int64 = 0, new: [Level: Int64] = [:], shown = 0
+        for f in files {
+            guard let img = ImageCodec.decode(try Data(contentsOf: f)), let model = img.colorSpace?.model, model == .rgb || model == .monochrome,
+                  let ref = ImageShrinker.render(img, size: CGSize(width: img.width, height: img.height), keepAlpha: false) else { continue }
+            let bytes = size(f)
+            old += bytes
+            var line = "\(f.lastPathComponent.prefix(18).padding(toLength: 18, withPad: " ", startingAt: 0)) \(img.width)x\(img.height) \(ByteFormat.string(bytes)) \(String(format: "%.2f", Double(bytes) * 8 / Double(img.width * img.height))) bits/px"
+            for level in Level.allCases {
+                let out = QualityGuard.guardedJPEG(ref, level: level).map { Int64($0.count) }
+                let kept = out.map { Double($0) <= 0.9 * Double(bytes) ? $0 : bytes } ?? bytes
+                new[level, default: 0] += kept
+                line += " | \(level.rawValue.prefix(3)) \(out.map { ByteFormat.string($0) } ?? "guard says no")"
+            }
+            if shown < 12 { print("CAL " + line); shown += 1 }
+        }
+        print("CAL \(files.count) JPEGs, \(ByteFormat.string(old)) in all" + Level.allCases.map { " | \($0.rawValue) \(ByteFormat.string(new[$0] ?? old)) \(ByteFormat.percentSaved(old: old, new: new[$0] ?? old))" }.joined())
+    }
+
+    /// SLIM_PDF_PICTURES=<file> [SLIM_TRY_LEVEL=balanced]: print what the handler makes of each picture of a PDF,
+    /// largest first, and for a picture it leaves alone what a JPEG and lossless rows would have weighed.
+    @Test func explainEachPictureOfAPDF() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["SLIM_PDF_PICTURES"] else { return }
+        let level = Level(rawValue: env["SLIM_TRY_LEVEL"] ?? "balanced") ?? .balanced
+        let work = TempDir("pictures")
+        let context = HandlerContext(level: level, tools: try Tools.locate(), workFolder: work.sub("w"))
+        let (candidates, changes) = try PDFHandler.remake(input: URL(fileURLWithPath: path), level: level, folder: work.sub("p"), context: context)
+        let byObj = Dictionary(changes.map { ($0.picture.obj, $0) }, uniquingKeysWith: { a, _ in a })
+        func kb(_ n: Int) -> String { ByteFormat.string(Int64(n)) }
+        print("CAL \(candidates.count) pictures can be re-made, \(changes.count) get smaller")
+        for c in candidates.sorted(by: { $0.bytes + ($0.maskBytes ?? 0) > $1.bytes + ($1.maskBytes ?? 0) }).prefix(40) {
+            var line = "obj \(c.obj) \(c.w)x\(c.h) -> \(c.tw)x\(c.th) \(c.ppi) ppi \(c.filter) \(kb(c.bytes))"
+            if let m = c.maskObj { line += " + mask \(m) \(c.mw ?? 0)x\(c.mh ?? 0) \(kb(c.maskBytes ?? 0))\(c.maskPlain == true ? "" : " (not plain)")" }
+            if let change = byObj[c.obj] {
+                line += "  =>  " + change.replacements.map { "\($0.kind) \($0.w)x\($0.h) \(kb(Int(size(URL(fileURLWithPath: $0.file)))))" }.joined(separator: " + ")
+            } else if let png = c.png, let image = (try? Data(contentsOf: URL(fileURLWithPath: png))).flatMap(ImageCodec.decode) {
+                let target = CGSize(width: c.tw, height: c.th)
+                var reference: CGImage?
+                var judge: ((CGImage, CGImage) -> Similarity)?
+                if c.maskObj != nil {
+                    let mask = c.maskPNG.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap(ImageCodec.decode)
+                    let cut = mask.flatMap { Cutout.remake(colour: image, mask: $0, size: target) }
+                    reference = cut?.colour
+                    if let shows = cut?.mask { judge = { Cutout.likeness($0, $1, through: shows) } }
+                } else {
+                    reference = ImageShrinker.render(image, size: target, keepAlpha: false)
+                }
+                if let reference {
+                    let jpeg = QualityGuard.guardedJPEG(reference, level: level, guardLevel: c.ppi < PDFHandler.magnifiedBelowPPI ? .gentle : level, judge: judge)
+                    let rows = ImageCodec.png(reference).flatMap { PDFHandler.packedRows(ofPNG: $0, components: c.comps, width: reference.width, height: reference.height) }
+                    line += "  =>  left: JPEG \(jpeg.map { kb($0.count) } ?? "guard says no"), lossless \(rows.map { kb($0.count) } ?? "none")"
+                } else { line += "  =>  left: could not be re-made" }
+            } else { line += "  =>  left: no pixels" }
+            print("CAL   " + line)
+        }
+    }
+
     /// SLIM_PDF_INVENTORY=<file>: list the pictures a PDF shows.
     @Test func listPicturesOfAPDF() throws {
         guard let path = ProcessInfo.processInfo.environment["SLIM_PDF_INVENTORY"] else { return }
@@ -277,4 +376,5 @@ import Testing
         for case let f as String in FileManager.default.enumerator(atPath: url.path)! { total += SlimCoreTests.size(url.appendingPathComponent(f)) }
         return total
     }
+
 }
