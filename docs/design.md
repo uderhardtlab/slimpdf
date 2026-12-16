@@ -51,7 +51,8 @@ installed). Not for the lab, not for Windows. Decided by Stefan.
 4. The copy stays a normal, editable Keynote, PowerPoint or PDF file.
 5. Text, charts, vector drawings, animations, builds, notes and movie trim
    settings are left exactly as they are.
-6. Three strengths: Gentle, Balanced (default), Strong.
+6. Three strengths: Gentle, Balanced (default), Strong. Since version 1.4 a fourth,
+   Smallest, that accepts loss you can see (section 19).
 7. The app lives in /Applications and works without anything else installed.
 
 ## 5. Non-goals (not in this version)
@@ -223,14 +224,17 @@ Apple does not document this format, so version 1 is deliberately careful.
 Starting values. The builder tunes them on Stefan's real files during the
 feasibility tests, and reports the final numbers.
 
-| | Gentle | Balanced (default) | Strong |
-|---|---|---|---|
-| PowerPoint pictures: pixels per inch as shown | 300 | 220 | 150 |
-| Keynote pictures: longest side cap, pixels | 3840 | 2880 | 1920 |
-| PDF pictures: downsample above → to, ppi | 450 → 300 | 300 → 200 | 225 → 150 |
-| Movie longest side cap, pixels | keep | 1920 | 1280 |
-| Movie quality (lower number is better): H.264 | 18 | 21 | 24 |
-| Guard strictness | strictest | strict | moderate |
+| | Gentle | Balanced (default) | Strong | Smallest (since 1.4) |
+|---|---|---|---|---|
+| PowerPoint pictures: pixels per inch as shown | 300 | 220 | 150 | 110 |
+| Keynote pictures: longest side cap, pixels | 3840 | 2880 | 1920 | 1440 |
+| PDF pictures: downsample above → to, ppi | 450 → 300 | 300 → 200 | 225 → 150 | 165 → 110 |
+| Movie longest side cap, pixels | keep | 1920 | 1280 | 960 |
+| Movie quality (lower number is better): H.264 | 18 | 21 | 24 | 27 |
+| Guard strictness | strictest | strict | moderate | loose |
+
+The first three levels keep a file looking the same. Smallest accepts loss that can be
+seen. Section 19 says what it is for and where its limits are.
 
 Rules that apply at every level:
 
@@ -819,7 +823,9 @@ to lower the bar.
 
 - The retry "one level gentler" is gone. It hid the real fault, and a copy marked Balanced
   could silently be a Gentle one. Cost: none known. A picture that fails the page check
-  now stays as it is instead of getting a gentler try.
+  now stays as it is instead of getting a gentler try. (Changed in version 1.4, section
+  19.3: a failing page steps one level gentler again, but page by page, not the whole
+  file.)
 - "This file could not be made smaller without visible loss." can no longer appear for a
   PDF. If every picture has to go back, the row says "already small".
 - A page passes if either drawing matches. Cost: damage that only one of the two drawings
@@ -842,6 +848,7 @@ to lower the bar.
 - An entry under `/Mask` that is not a 1-bit stencil is not understood, so that picture is
   left alone.
 - `SlimError.qualityNotMet` and `Level.gentler` are removed. Nothing used them any more.
+  (`Level.gentler` is back in version 1.4 for the page-by-page step, section 19.3.)
 
 ### 18.4a What the independent review found
 
@@ -901,7 +908,192 @@ Tests: 343 pass (316 before this work).
 - **Files that are already tightly packed stay "already small".** A talk exported from
   PowerPoint holds JPEGs at about 1 bit per pixel. Nothing can be taken out of those
   without visible loss. Adobe's "Reduce File Size" takes it out anyway. A fourth level
-  that accepts visible loss would do the same. Stefan has to want that.
+  that accepts visible loss would do the same. Stefan has to want that. (He said yes on
+  2026-12-16: section 19.)
 - **Four-ink (CMYK) and palette pictures** are still left alone. They fill a grant
   proposal and a product brochure among his files.
 - **Stefan's own look at a copy** of the two files that used to fail.
+
+## 19. A fourth level, Smallest, and Strong made stronger again (2026-12-16)
+
+Status: in the installed app as version 1.4 since 2026-12-16. Saved to the project
+history the same day, after Stefan said to.
+Evidence and measurements: `docs/findings.md`, "A fourth level".
+
+### 19.1 Intent
+
+Version 1.3 left one thing open (section 18.6): a file that is already tightly packed
+stays "already small", because nothing can be taken out of it without loss that shows.
+Stefan was asked: "Do you want a fourth level that accepts some visible loss?" He said:
+"Yes, add it". The offer he said yes to: a level he picks himself, for files like his talk
+export from PowerPoint. Balanced stays the default, so nothing gets worse unless he
+chooses it.
+
+Quality still comes first for him. So the new level is honest about what it costs, the
+other three levels do not change what they promise, and nothing is ever damaged: softer is
+allowed at Smallest, wrong colours, rims and broken pictures are not, at any level.
+
+### 19.2 What Smallest does
+
+- Pictures go down to 110 pixels per inch as shown (PowerPoint and PDF) or 1440 pixels on
+  the long side (Keynote). Movies go down to 960 pixels and one quality step lower.
+- JPEGs start at a lower quality (0.62) and pass a looser check (0.93 average, 0.78 worst
+  spot). The check still fails a colour swap, a colour cast and scattered bright damage.
+  That is tested at every level.
+- In a PDF, a JPEG that keeps its pixel count is saved again when it holds 1.0 bits per
+  pixel or more. The other levels only touch such a JPEG from 2.5 bits per pixel. This is
+  what reaches the tightly packed talk exports.
+- The app shows one line under the level picker while Smallest is chosen: "Pictures get
+  softer. Tiny text inside pictures can become unreadable."
+- The app starts at Balanced every time. The choice is not remembered, on purpose.
+
+Its limit, found by looking at copies: a screenshot of a program window, stored at 400
+pixels per inch, has lettering only a few pixels high. At 110 per inch that lettering can
+no longer be read. A filter that spots such pictures and spares them was tried and dropped
+(section 19.4). The warning line says it instead.
+
+### 19.3 Strong was weaker than Balanced, and why
+
+Looking at how the levels behave on Stefan's 66 PDFs showed a fault that version 1.3 had
+brought in: at Strong the 66 files came to 166 MB, at Balanced to 142 MB. The stronger
+level gave the larger copies.
+
+Cause: the page check of version 1.3 has one fixed setting, tuned for Balanced. It draws a
+page at 150 per inch and wants the worst spot at 0.80 or better. A Strong copy holds its
+pictures at 150 per inch, so fine lettering in them is a little softer than at Balanced.
+Soft and intact, but under 0.80 from that close. Those pages "failed" and got their
+original pictures back, which are far larger than what Balanced makes.
+
+What changed:
+
+- **Each level looks at a page from its own distance.** Gentle and Balanced as before
+  (150 per inch). Strong from 75 per inch, Smallest from 50. The rule of thumb: half the
+  resolution the level keeps in pictures. A level that gives sharpness away is not judged
+  on sharpness. The limits stay where they catch real damage: average 0.96, worst spot
+  0.80 (0.78 at Smallest).
+- **The larger of the two drawings is made at 300 per inch or more** at every distance,
+  then averaged down. Before it was always twice the size.
+- **A page that still does not pass steps one level gentler.** Its pictures are made again
+  as the next gentler level makes them, and the page is then judged the way that level
+  judges. Only after Gentle does a page get its own pictures back. A picture that several
+  pages show follows the page that needs it gentlest. The rest of the copy stays as it is.
+- **Every level climbs the same quality ladder for a JPEG,** from its own start up to
+  0.95. Before, each level could raise the quality three times, so Strong stopped at 0.87
+  and gave up on a picture that Balanced, starting higher, turned into a JPEG.
+
+Together these make one promise hold that the design always implied: a stronger level
+never gives a larger copy than a gentler one.
+
+### 19.4 Calls made by Claude here
+
+- **The numbers of Smallest** (section 9 table, and 19.2). Picked by making copies of his
+  files with two sets of numbers and looking at them at high zoom. The looser set looked
+  the same as the tighter one and saved more. Cost if wrong: Smallest is softer than he
+  wants; the numbers sit in one table in `Level.swift`.
+- **The page distances** (75 and 50 per inch). Picked so that soft but intact pages pass
+  and the one real damaged copy on file, the dark rims of section 18, still fails at every
+  distance. The gap is narrow at Smallest (damage 0.70, limit 0.78, soft pages 0.84 and
+  up). Cost if wrong: either a damaged page slips through at Smallest, or soft pages fall
+  back one level and the copy is larger than it could be.
+- **No filter for pictures with tiny lettering.** Tried: scoring each picture against a
+  smaller version of itself. Screenshots whose lettering becomes unreadable, thesis plots
+  that stay readable and the pictures of a talk export all land in the same range of
+  scores, so the score cannot tell them apart. A filter built on it would spare the wrong
+  pictures. The warning line is the honest answer. Cost: he has to know his file. A manual
+  full of screenshots is a job for Strong.
+- **A page steps one level gentler instead of straight back to its original.** Section
+  18.4 removed a gentler retry for the whole file because it hid a fault and mislabelled
+  the copy. This one is per page, comes after the real faults are fixed, and the copy is
+  still made at the level it is marked with on every page that passes. Cost: a copy marked
+  Smallest can hold a few pages at Strong's size. That is the point.
+- **Gentle and Balanced are not touched.** Same distance, same limits, same ladder steps
+  as before for Balanced. On his 66 PDFs Balanced makes the same copies as version 1.3.
+- **The level is not remembered between launches.** He was told Balanced stays the
+  default. A remembered Smallest would break that quietly.
+- **Decks get the same level without the page logic.** PowerPoint and Keynote files have
+  no page check; there Smallest is simply fewer pixels and a looser guard.
+- A helper draws the app's window content into a picture file without showing a window
+  (`SLIM_DRAW_WINDOW=<folder> swift test --filter drawTheWindowContentWithoutShowingIt`).
+  That is how the four-button picker and the warning line were checked.
+
+### 19.4a What the independent review found
+
+A second reader went through the change before it was installed. It found no way for a
+picture to be damaged and no way for the new loop to run forever. It found four things
+worth fixing, each fixed with a test that failed first:
+
+- **The quality steps of the levels did not line up.** Strong climbs 0.72, 0.77, 0.82,
+  0.87, 0.92, 0.95. Smallest started at 0.60 and so climbed 0.65 ... 0.85, 0.90, 0.95. A
+  picture that is judged the same way at every level (one shown magnified) and first
+  passes at 0.91 would be stored at 0.92 by Strong and at 0.95 by Smallest: the stronger
+  level with the larger picture. Smallest now starts at 0.62 and shares every step with
+  Strong and Balanced.
+- **A gentler round read every picture of the file out again,** although it needs a few.
+  On a long scan with one failing page that meant several times the run time and the disk
+  space. Now only the pictures of the failing pages are read out.
+- **The larger page drawing could get very large.** At Smallest it is six times the
+  compared size, which for a poster page meant up to 18000 pixels a side, half a gigabyte
+  a drawing. It is now held at 6000 pixels, what the check drew before this work, and
+  stays at twice the compared size at least.
+- **A page that shares a picture with a failing page was not looked at again** after the
+  picture was made gentler. A gentler picture is closer to the original, so this could
+  hardly show, but no check had drawn that page as it ends up. Every checked page that
+  shows a re-made picture is now looked at again.
+
+It also found that one test passed with its feature taken out (two pages asking for
+different levels in the same round never happened in it). A test for exactly that case was
+added and checked by breaking the code on purpose.
+
+Left as it is, and known: Gentle's steps (0.90, 0.95) do not line up with Balanced's
+(0.82, 0.87, 0.92, 0.95). This is as it has been since version 1.0. For a magnified
+picture that first passes between 0.87 and 0.90, Balanced stores a slightly finer JPEG
+than Gentle. Lining them up would change what Gentle or Balanced make today, so it was
+not done here. Cost: on such a picture Balanced is a little larger than Gentle. No file of
+his shows it.
+
+### 19.5 Result on Stefan's PDFs
+
+The 66 PDFs in his Desktop and Downloads folders, 237.0 MB together, final code:
+
+| | Gentle | Balanced | Strong | Smallest |
+|---|---|---|---|---|
+| all 66 files | 203.4 MB | 141.6 MB | 117.1 MB | 87.9 MB |
+| smaller copies | 12 | 19 | 25 | 31 |
+| "already small" | 53 | 46 | 40 | 34 |
+| digitally signed, left alone | 1 | 1 | 1 | 1 |
+
+- No file is larger at a stronger level than at a gentler one. With version 1.3 Strong
+  came to 166 MB, more than Balanced.
+- Balanced makes the same copies as version 1.3. (One differs by 3 bytes at its very
+  end, where a PDF keeps an ID that changes with every save.)
+- The talk exported from PowerPoint (12.5 MB), which 1.3 could only call "already small":
+  10.3 MB at Strong, 7.1 MB at Smallest.
+- A thesis of 35.4 MB: 13.1 MB at Balanced, 8.7 MB at Strong, 5.1 MB at Smallest.
+- A slide export of 15.1 MB: 4.4, 3.6 and 2.8 MB.
+- Slowest file: 20 seconds (the thesis at Smallest, with one page stepping back).
+- These are the numbers of the final code, after the review fixes (19.4a). Those fixes
+  left Gentle, Balanced and Strong as they were and moved the Smallest copies by 5
+  percent at most, 0.5 MB over all 66 files.
+
+Decks at Smallest, one of each kind from his grant talks:
+
+- A PowerPoint talk of 334 MB: 12 MB (Balanced: 28 MB). 18 seconds.
+- A Keynote talk of 969 MB: 172 MB, 82 percent smaller (Balanced: about half). About 2
+  minutes.
+- Two movies of the PowerPoint copy were looked at frame by frame next to the original:
+  softer, as 640 pixels instead of 2048 must be, colours the same.
+
+Tests: 365 pass (343 before this work).
+
+Copies were looked at next to their originals at 300 per inch (`docs/findings.md`). Strong:
+slightly softer lettering in pictures. Smallest: clearly softer, plots and slides still
+readable, no rims and no colour faults. The screenshots in a microscope manual are the
+case the warning line is for.
+
+### 19.6 What is open
+
+- **Stefan's own look at a Smallest copy.** The numbers are Claude's pick (19.4).
+- **Tiny lettering inside pictures at Smallest** is warned about, not prevented.
+- **Four-ink (CMYK) and palette pictures, 1-bit scans** and the rare see-through pictures
+  of section 18.4 are still left alone at every level.
+- **A copy Slim made is never shrunk again.** To try another level, drop the original.

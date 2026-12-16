@@ -126,6 +126,11 @@ final class Box<T>: @unchecked Sendable {
         await model.idle()
     }
 
+    // Stefan was told Balanced stays the default. The stronger levels are something he picks each time.
+    @Test func testTheAppStartsAtBalanced() {
+        #expect(QueueModel(tools: tools).level == .balanced)
+    }
+
     @Test func testLevelUsedIsTheOneAtStartOfEachFile() async {
         let levels = Box<[Level]>([]), gate = DispatchSemaphore(value: 0)
         let fake: ShrinkFunction = { _, options, _, _, _ in

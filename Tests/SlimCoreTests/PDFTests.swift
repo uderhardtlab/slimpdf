@@ -189,31 +189,187 @@ final class ShrunkPDF: @unchecked Sendable {
     }
 
     // A page that fails the look-alike check costs only its own pictures, never the whole copy.
-    @Test func testAFailingPageGetsItsOwnPicturesBackAndTheRestStaysSmall() throws {
+    /// Two pages, each with a photo of 400 pixels per inch, four inches wide.
+    private func twoPhotoPages(_ t: TempDir) -> URL {
+        func page(_ n: Int) -> PDFs.Page {
+            PDFs.Page(text: "Page \(n)", pictures: [PDFs.Placement(image: Pictures.image(.photo, 1600 + n, 1200), rect: CGRect(x: 20, y: 20, width: 288, height: 216))])
+        }
+        return PDFs.make(t.url.appendingPathComponent("in.pdf"), [page(0), page(1)])
+    }
+
+    // A page that does not pass is not thrown back to its original at once. Its pictures are made again one level
+    // gentler, and the page is then judged the way that level judges. The rest of the copy stays as it is.
+    @Test func testAFailingPageGetsItsPicturesOneLevelGentlerAndTheRestStaysSmall() throws {
+        let t = TempDir()
+        let input = twoPhotoPages(t), out = t.url.appendingPathComponent("o.pdf")
+        let asked = Locked<[String]>([])
+        let pageTwoFailsAtSmallest: PDFHandler.PageCheck = { _, _, pages, level in
+            asked.update { $0.append("\(pages) \(level.rawValue)") }
+            return level == .smallest && pages.contains(2) ? [2] : []
+        }
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .smallest, tools: Movies.tools, workFolder: t.sub("w")), check: pageTwoFailsAtSmallest)
+        // First both pages at the chosen level, then only the page that failed, one level gentler.
+        #expect(asked.value == ["[1, 2] smallest", "[2] strong"])
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv")).sorted { $0.w < $1.w }
+        // Page 1 holds its picture at 110 per inch, page 2 at Strong's 150 per inch. Both are still JPEGs.
+        #expect(after.map(\.w) == [440, 600] && after.allSatisfy { $0.filter == "/DCTDecode" })
+        #expect(report.items.filter { $0.action == .shrunk }.count == 2)
+        #expect(!report.items.contains { $0.action == .kept(reason: "page check") })
+        #expect(PDFHandler.marker(of: out) == .smallest)
+    }
+
+    // After the gentlest level the page gets its own pictures back. With those it must pass.
+    @Test func testAPageThatFailsAtEveryLevelGetsItsOwnPicturesBack() throws {
+        let t = TempDir()
+        let input = twoPhotoPages(t), out = t.url.appendingPathComponent("o.pdf")
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0")).sorted { $0.w < $1.w }
+        let asked = Locked<[String]>([])
+        let pageTwoOnlyPassesAsItWas: PDFHandler.PageCheck = { _, copy, pages, level in
+            asked.update { $0.append("\(pages) \(level.rawValue)") }
+            let now = try PDFHandler.inventory(copy, tools: Movies.tools, workFolder: t.sub("inv-\(asked.value.count)"))
+            let asItWas = now.contains { $0.w == 1601 && $0.filter == before[1].filter && $0.bytes == before[1].bytes }
+            return pages.contains(2) && !asItWas ? [2] : []
+        }
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .strong, tools: Movies.tools, workFolder: t.sub("w")), check: pageTwoOnlyPassesAsItWas)
+        // Strong, then Balanced, then Gentle (which keeps all 1601 pixels, as a JPEG), then the picture as it was,
+        // judged from as close as the gentlest level looks.
+        #expect(asked.value == ["[1, 2] strong", "[2] balanced", "[2] gentle", "[2] gentle"])
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv")).sorted { $0.w < $1.w }
+        #expect(after.map(\.w) == [600, 1601])
+        #expect(after[1].filter == before[1].filter && after[1].bytes == before[1].bytes)
+        #expect(report.items.filter { $0.action == .shrunk }.count == 1)
+        #expect(report.items.filter { $0.action == .kept(reason: "page check") }.count == 1)
+        #expect(PDFHandler.marker(of: out) == .strong)
+        #expect(size(out) < size(input))
+    }
+
+    /// Two pages that show one and the same photo, 400 pixels per inch, four inches wide.
+    private func twoPagesOnePhoto(_ t: TempDir) throws -> URL {
+        let shared = Pictures.image(.photo, 1600, 1200)
+        func page(_ n: Int) -> PDFs.Page { PDFs.Page(text: "Page \(n)", pictures: [PDFs.Placement(image: shared, rect: CGRect(x: 20, y: 20, width: 288, height: 216))]) }
+        let input = PDFs.make(t.url.appendingPathComponent("in.pdf"), [page(1), page(2)])
+        try #require(try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0")).count == 1)
+        return input
+    }
+
+    // A picture that several pages show follows the page that needs it gentlest. Every page that shows it is
+    // looked at again with the picture it ends up with, each the way its own level judges.
+    @Test func testAPictureOnTwoPagesFollowsThePageThatNeedsItGentler() throws {
+        let t = TempDir()
+        let input = try twoPagesOnePhoto(t), out = t.url.appendingPathComponent("o.pdf")
+        let asked = Locked<[String]>([])
+        let pageTwoFailsBelowBalanced: PDFHandler.PageCheck = { _, _, pages, level in
+            asked.update { $0.append("\(pages) \(level.rawValue)") }
+            return pages.contains(2) && (level == .smallest || level == .strong) ? [2] : []
+        }
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .smallest, tools: Movies.tools, workFolder: t.sub("w")), check: pageTwoFailsBelowBalanced)
+        #expect(asked.value == ["[1, 2] smallest", "[2] strong", "[1] smallest", "[2] balanced", "[1] smallest"])
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.map(\.w) == [800])          // Balanced: 200 per inch
+    }
+
+    // Two pages can ask for different levels in the same round. The picture takes the gentler of the two.
+    @Test func testWhenTwoPagesNeedDifferentLevelsThePictureTakesTheGentler() throws {
+        let t = TempDir()
+        let input = try twoPagesOnePhoto(t), out = t.url.appendingPathComponent("o.pdf")
+        let asked = Locked<[String]>([])
+        // Page 2 fails at Smallest and at Strong. Page 1 passes at first and fails at Smallest when it is looked at again.
+        let check: PDFHandler.PageCheck = { _, _, pages, level in
+            asked.update { $0.append("\(pages) \(level.rawValue)") }
+            var failing: [Int] = []
+            if pages.contains(1) && level == .smallest && asked.value.count > 1 { failing.append(1) }
+            if pages.contains(2) && (level == .smallest || level == .strong) { failing.append(2) }
+            return failing
+        }
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .smallest, tools: Movies.tools, workFolder: t.sub("w")), check: check)
+        // Round 2: page 1 asks for Strong, page 2 for Balanced. Round 3 looks at both with the Balanced picture.
+        #expect(asked.value == ["[1, 2] smallest", "[2] strong", "[1] smallest", "[2] balanced", "[1] strong"])
+        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv"))
+        #expect(after.map(\.w) == [800])
+    }
+
+    // A gentler round is for a few pictures. It must not read every picture of the file out again.
+    @Test func testAGentlerRoundReadsOutOnlyThePicturesItNeeds() throws {
+        let t = TempDir()
+        let input = twoPhotoPages(t)
+        let one = try #require(try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0")).first).obj
+        let folder = t.url.appendingPathComponent("again")
+        let made = try PDFHandler.remake(input: input, level: .strong, folder: folder, context: HandlerContext(level: .smallest, tools: Movies.tools, workFolder: t.sub("w")), only: [one])
+        #expect(made.changes.map(\.picture.obj) == [one])
+        let readOut = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") }
+        #expect(readOut == ["img-\(one).png"])
+    }
+
+    // Version 1.3 judged the pages of every level from as close as Balanced. A stronger copy then got its sharper
+    // pictures back, page by page, and came out larger than a gentler one. Now each level looks from its own
+    // distance, and a page that still does not pass steps one level gentler instead of back to the original.
+    @Test func testAStrongerLevelNeverGivesALargerCopy() throws {
+        let t = TempDir()
+        // Slides that were saved as pictures, 400 per inch: one with lettering, one a photo, one with lettering
+        // too fine for the lowest level.
+        func page(_ image: CGImage) -> PDFs.Page {
+            PDFs.Page(text: "Slide", pictures: [PDFs.Placement(image: image, rect: CGRect(x: 20, y: 20, width: 288, height: 216))])
+        }
+        let input = PDFs.make(t.url.appendingPathComponent("slides.pdf"), [
+            page(Pictures.lettering(1600, 1200, grain: true, stroke: 4)),
+            page(Pictures.image(.photo, 1600, 1200)),
+            page(Pictures.lettering(1600, 1200, grain: true, stroke: 2)),
+        ])
+        var sizes: [Int64] = [], widths: [[Int]] = []
+        for level in Level.allCases {
+            let out = t.url.appendingPathComponent("\(level.rawValue).pdf")
+            let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: level, tools: Movies.tools, workFolder: t.sub("w-\(level.rawValue)")))
+            // No page had to take its own pictures back.
+            #expect(!report.items.contains { $0.action == .kept(reason: "page check") }, "\(level)")
+            sizes.append(size(out))
+            widths.append(try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("i-\(level.rawValue)")).map(\.w).sorted())
+        }
+        // 400 per inch stays at Gentle, then 200, 150 and 110 per inch on a picture four inches wide. Seen from as
+        // close as Balanced looks, the lettering at 110 per inch would not pass: Smallest keeps it because it looks
+        // from further away. The finest lettering does not pass there either and keeps the picture Strong makes.
+        #expect(widths == [[1600, 1600, 1600], [800, 800, 800], [600, 600, 600], [440, 440, 600]])
+        #expect(sizes == sizes.sorted(by: >) && Set(sizes).count == 4, "\(sizes)")
+    }
+
+    @Test func testSmallestMarksItsCopyAndLeavesItAloneAfterwards() throws {
         let t = TempDir()
         let input = PDFs.pictureHeavy(t.url.appendingPathComponent("in.pdf")), out = t.url.appendingPathComponent("o.pdf")
-        let asked = Locked<[[Int]]>([])
-        let pageTwoFailsOnce: PDFHandler.PageCheck = { _, _, pages in
-            let n: Int = asked.update { $0.append(pages); return $0.count }
-            return n == 1 ? [2] : []
+        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .smallest, tools: Movies.tools, workFolder: t.sub("w")))
+        #expect(report.items.contains { $0.action == .shrunk })
+        #expect(PDFHandler.marker(of: out) == .smallest)
+        #expect(size(out) < size(ShrunkPDF.shared.output), "smaller than the Balanced copy of the same file")
+        let again = try PDFHandler.shrink(input: out, output: t.url.appendingPathComponent("o2.pdf"), context: HandlerContext(level: .smallest, tools: Movies.tools, workFolder: t.sub("w2")))
+        #expect(again.alreadySmall)
+        // Text and page count are what they were.
+        #expect(PDFs.text(out) == PDFs.text(input))
+    }
+
+    // A talk exported from PowerPoint holds JPEGs at about one bit per pixel. Only Smallest takes those on.
+    @Test func testOnlySmallestSavesATightlyPackedJPEGAgain() throws {
+        let t = TempDir()
+        // Shown at 150 per inch: no level drops pixels here. Stored at about 1.5 bits per pixel.
+        let packed = try #require(ImageCodec.jpeg(Pictures.image(.photo, 600, 450), quality: 0.9, fullChroma: false))
+        let bitsPerPixel = Double(packed.count) * 8 / (600 * 450)
+        try #require(bitsPerPixel > 1.0 && bitsPerPixel < 2.5, "\(bitsPerPixel)")
+        let input = PDFs.make(t.url.appendingPathComponent("talk.pdf"), [PDFs.Page(text: "Photo", pictures: [
+            PDFs.Placement(image: try #require(ImageCodec.decode(packed)), rect: CGRect(x: 20, y: 20, width: 288, height: 216))])])
+        let before = try PDFHandler.inventory(input, tools: Movies.tools, workFolder: t.sub("inv0"))
+        try #require(before.count == 1 && before[0].filter == "/DCTDecode" && before[0].w == 600)
+        func after(_ level: Level) throws -> PDFPicture {
+            let out = t.url.appendingPathComponent("\(level.rawValue).pdf")
+            _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: level, tools: Movies.tools, workFolder: t.sub("w-\(level.rawValue)")))
+            return try #require(try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("i-\(level.rawValue)")).first)
         }
-        let report = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")), check: pageTwoFailsOnce)
-        // First every page with a changed picture is looked at, then only the page that failed.
-        #expect(asked.value.count == 2 && asked.value[0].contains(1) && asked.value[0].contains(2) && asked.value[1] == [2])
-        let after = try PDFHandler.inventory(out, tools: Movies.tools, workFolder: t.sub("inv")).sorted { $0.w > $1.w }
-        // Page 2 shows the 600 pixel picture: it is back as it was (not a JPEG). The big photo of page 1 is still shrunk.
-        #expect(after.count == 2 && after[0].w == 600 && after[0].filter != "/DCTDecode")
-        #expect(after[1].w == 400 && after[1].filter == "/DCTDecode")
-        #expect(report.items.filter { $0.action == .shrunk }.count == 1)
-        #expect(report.items.contains { $0.action == .kept(reason: "page check") })
-        #expect(PDFHandler.marker(of: out) == .balanced)
-        #expect(size(out) < size(input))
+        #expect(try after(.strong).bytes == before[0].bytes)
+        let small = try after(.smallest)
+        #expect(small.w == 600 && small.h == 450 && small.filter == "/DCTDecode")
+        #expect(small.bytes < before[0].bytes * 3 / 4)
     }
 
     @Test func testAPageThatStaysDifferentWithItsOwnPicturesIsAnError() {
         let t = TempDir()
         let input = PDFs.pictureHeavy(t.url.appendingPathComponent("in.pdf")), out = t.url.appendingPathComponent("o.pdf")
-        let alwaysPageThree: PDFHandler.PageCheck = { _, _, _ in [3] }      // page 3 has no picture at all
+        let alwaysPageThree: PDFHandler.PageCheck = { _, _, _, _ in [3] }      // page 3 has no picture at all
         #expect(throws: SlimError.checkFailed("a page looks different")) {
             try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w")), check: alwaysPageThree)
         }
@@ -229,7 +385,7 @@ final class ShrunkPDF: @unchecked Sendable {
         for n in [13, 16] { pages[n - 1].pictures = [PDFs.Placement(image: photo, rect: CGRect(x: 20, y: 60, width: 108, height: 81))] }
         let input = PDFs.make(t.url.appendingPathComponent("long.pdf"), pages), out = t.url.appendingPathComponent("o.pdf")
         let asked = Locked<[Int]>([])
-        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w"))) { _, _, pages in
+        _ = try PDFHandler.shrink(input: input, output: out, context: HandlerContext(level: .balanced, tools: Movies.tools, workFolder: t.sub("w"))) { _, _, pages, _ in
             asked.update { $0 = pages }
             return []
         }
@@ -582,6 +738,63 @@ final class ShrunkPDF: @unchecked Sendable {
         #expect(try PDFCompare.failingPages(a, b, pages: [1, 2, 3]) { $0.worst >= 0.8 } == [2])
         #expect(try PDFCompare.failingPages(a, b, pages: [1, 3]) { $0.worst >= 0.8 } == [])
         #expect(try PDFCompare.failingPages(a, a, pages: [1, 2, 3]) { $0.worst >= 0.8 } == [])
+    }
+
+    // A stronger level gives sharpness away on purpose. Its pages are compared from further away, so that lost
+    // sharpness passes and a picture that changed still does not.
+    @Test func testALookFromFurtherAwayForgivesLostSharpnessButNotAChangedPicture() throws {
+        func doc(_ name: String, _ image: CGImage) -> CGPDFDocument? {
+            CGPDFDocument(PDFs.make(t.url.appendingPathComponent(name), [PDFs.Page(text: "Same words", pictures: [
+                PDFs.Placement(image: image, rect: CGRect(x: 20, y: 20, width: 288, height: 216))])]) as CFURL)
+        }
+        // Small dark marks like lettering, 300 pixels per inch on the page.
+        let sharp = Pictures.lettering(1200, 900)
+        let a = try #require(doc("sharp.pdf", sharp))
+        let soft = try #require(doc("soft.pdf", Pictures.resized(sharp, 440, 330)))            // the same at 110 per inch
+        let stained = try #require(doc("stained.pdf", Pictures.lettering(1200, 900, stain: true)))
+        func best(_ b: CGPDFDocument, _ dpi: Double) throws -> Similarity {
+            try #require(PDFCompare.scores(a, b, page: 1, dpi: dpi)?.max { $0.worst < $1.worst })
+        }
+        // From close up the soft copy does not pass the limit of the gentle levels. From further away it does.
+        #expect(try best(soft, 150).worst < 0.80)
+        #expect(try best(soft, 75).worst > 0.85)
+        #expect(try best(soft, 75).mean > 0.97)
+        // A stain over part of the picture fails from any distance.
+        #expect(try best(stained, 150).worst < 0.5)
+        #expect(try best(stained, 75).worst < 0.5)
+        // Without a resolution the comparison is the one of the gentle levels.
+        #expect(PDFCompare.scores(a, soft, page: 1) == PDFCompare.scores(a, soft, page: 1, dpi: 150))
+        #expect(PDFCompare.pixelSize(of: try #require(a.page(at: 1)), dpi: 75)?.width == 375)
+    }
+
+    // The second drawing is made at 300 per inch or more and averaged down, from whatever distance the page is
+    // looked at. Averaging is what makes a look from further away an honest one.
+    @Test func testTheLargerDrawingIsMadeAtThreeHundredPerInchOrMore() {
+        // A letter-size page is 1650, 1210, 825 and 550 pixels long at these distances.
+        #expect(PDFCompare.oversample(for: 150, longSide: 1650) == 2)
+        #expect(PDFCompare.oversample(for: 110, longSide: 1210) == 3)
+        #expect(PDFCompare.oversample(for: 75, longSide: 825) == 4)
+        #expect(PDFCompare.oversample(for: 50, longSide: 550) == 6)
+        #expect(PDFCompare.oversample(for: 400, longSide: 3000) == 2)
+        // A poster is the exception: no drawing grows past 6000 pixels, which is what the check drew before.
+        // It is still drawn at twice the compared size at least.
+        #expect(PDFCompare.oversample(for: 50, longSide: 2350) == 2)
+        #expect(PDFCompare.oversample(for: 50, longSide: 1400) == 4)
+        #expect(PDFCompare.oversample(for: 75, longSide: 3000) == 2)
+        for (dpi, side) in [(50.0, 550), (50, 1001), (50, 2350), (75, 825), (75, 1600), (75, 3000), (150, 3000)] {
+            #expect(side * PDFCompare.oversample(for: dpi, longSide: side) <= 6000, "\(dpi) \(side)")
+        }
+    }
+
+    @Test func testFailingPagesLooksFromTheDistanceItIsGiven() throws {
+        let sharp = Pictures.lettering(1200, 900)
+        func doc(_ name: String, _ image: CGImage) -> URL {
+            PDFs.make(t.url.appendingPathComponent(name), [PDFs.Page(text: "Same words", pictures: [
+                PDFs.Placement(image: image, rect: CGRect(x: 20, y: 20, width: 288, height: 216))])])
+        }
+        let a = doc("sharp.pdf", sharp), soft = doc("soft.pdf", Pictures.resized(sharp, 440, 330))
+        #expect(try PDFCompare.failingPages(a, soft, pages: [1]) { $0.worst >= 0.8 } == [1])
+        #expect(try PDFCompare.failingPages(a, soft, pages: [1], dpi: 75) { $0.worst >= 0.8 } == [])
     }
 
     @Test func testDifferentPageCountsThrow() {

@@ -62,6 +62,34 @@ enum Pictures {
         return ctx.makeImage()!
     }
 
+    /// Small dark marks on a light ground, like the lettering in a slide that was saved as a picture.
+    /// With `stain` a band of another colour lies over part of it. With `grain` every pixel carries a little noise,
+    /// as a real rendered slide does, so that the picture does not pack down to nothing.
+    static func lettering(_ w: Int, _ h: Int, stain: Bool = false, grain: Bool = false, stroke k: Int = 2) -> CGImage {
+        make(w, h) { x, y in
+            var n = 0
+            if grain {
+                var hash = UInt32(truncatingIfNeeded: x &* 73856093 ^ y &* 19349663)
+                hash ^= hash >> 13; hash = hash &* 1274126177; hash ^= hash >> 16
+                n = Int(hash % 9) - 4
+            }
+            func v(_ c: Int) -> UInt8 { UInt8(max(0, min(255, c + n))) }
+            let cell = (x / k) &* 7 &+ (y / k) &* 13
+            if cell % 5 == 0 || (y / k) % 7 == 0 && (x / k) % 3 != 0 { return (v(25), v(25), v(40), 255) }
+            if stain && x > w * 2 / 5 && x < w * 3 / 5 { return (v(150), v(40), v(40), 255) }
+            return (v(246), v(246), v(242), 255)
+        }
+    }
+
+    /// The same picture with other pixel counts, smoothly resampled.
+    static func resized(_ image: CGImage, _ w: Int, _ h: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()!
+    }
+
     static func image(_ p: Pattern, _ w: Int, _ h: Int) -> CGImage {
         switch p {
         case .photo:

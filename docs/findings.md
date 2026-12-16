@@ -744,3 +744,127 @@ areas used to lift the average too; they no longer do.
 To see what Slim makes of each picture of a PDF, and how the page check scores a copy:
 `SLIM_PDF_PICTURES=<file> swift test -c release --filter explainEachPictureOfAPDF` and
 `SLIM_PDF_EXPLAIN=<file> [SLIM_TRY_OUT=<folder>] swift test -c release --filter explainThePageCheckOfAPDF`.
+
+## A fourth level, and why Strong was weaker than Balanced (2026-12-16)
+
+Stefan said yes to a fourth level that accepts some visible loss. Building it started with
+a look at how the three existing levels behave on his 66 PDFs (237 MB), and that look found
+a fault first.
+
+### Strong gave larger copies than Balanced
+
+With the code of version 1.3 the 66 files came to 142 MB at Balanced and to 166 MB at
+Strong. On the large files the Strong copy was the larger one.
+
+`explainThePageCheckOfAPDF` showed why. The page check of 1.3 draws every page at 150 per
+inch and wants the worst spot at 0.80 or better, whatever the level. Strong keeps 150
+pixels per inch in a picture, so the fine lettering inside slides and figures is a little
+softer than at Balanced. Pages of that kind scored 0.63 to 0.75 at their worst spot. They
+were looked at next to their originals at 300 per inch: slightly softer lettering, nothing
+broken. Each of them still got its original pictures back, and an original picture is
+several times the size of the one Balanced makes.
+
+A second, smaller cause: a JPEG got at most three raises of quality. Strong starts at 0.72
+and so stopped at 0.87. A picture that needs 0.90 became a JPEG at Balanced (which starts
+at 0.82) and stayed as it was at Strong.
+
+### From how far to look
+
+The same copies were scored from several distances, with the larger drawing made at 300
+per inch each time. Worst spot of the lowest page per file:
+
+| copy | 150 per inch | 110 | 75 | 50 |
+|---|---|---|---|---|
+| the copy with dark rims from version 1.2 (real damage) | 0.47 | 0.54 | 0.67 | 0.70 |
+| Strong, a slide export | | 0.90 | 0.98 | |
+| Strong, a talk exported from PowerPoint | | 0.86 | 0.90 | |
+| Strong, a thesis | | 0.91 | 0.95 | |
+| Strong, a scanned document | | 0.76 | 0.89 | |
+| Smallest, the talk export | | | 0.77 | 0.84 |
+| Smallest, a grant proposal | | | | 0.91 |
+| Smallest, the scanned document | | | 0.84 | 0.86 |
+
+So Strong looks from 75 per inch with the old limit of 0.80, and Smallest from 50 per inch
+with 0.78. Soft pages pass, the damaged copy fails at every distance. 60 per inch was
+tried too and gave erratic scores, so it is not used.
+
+One thesis page still fails at Smallest (0.66 at its worst spot): a figure of scatter
+plots whose dots and axis lettering are too fine for 110 per inch. It now gets the picture
+Strong makes and passes with 0.995. With the rule of version 1.3 it would have taken its
+original back, and the copy would have been 6.7 MB instead of 5.0 MB (5.1 MB with the
+final numbers).
+
+### A filter for tiny lettering was tried and dropped
+
+On a microscope manual Smallest makes the lettering in screenshots of the control program
+unreadable. The screenshots are stored at about 400 per inch and their lettering is only
+a few pixels high. The idea was to score every picture against a smaller version of
+itself and to spare the ones that lose the most. The scores (average and worst spot) of
+the picture at Strong's size against Smallest's size:
+
+- manual screenshots: 0.97 to 0.98, worst spot 0.08 to 0.71 (the two that become
+  unreadable: 0.19 and 0.08)
+- thesis figures, which stay readable: 0.92 to 0.99, worst spot 0.09 to 0.70
+- pictures of the talk export: 0.75 to 0.98, worst spot 0.19 to 0.85
+
+The ranges overlap fully. The score cannot tell lettering that becomes unreadable from a
+plot that merely gets softer. No filter was built. The app warns instead.
+
+### Result on the 66 PDFs, final code
+
+| | Gentle | Balanced | Strong | Smallest |
+|---|---|---|---|---|
+| all 66 files, from 237.0 MB | 203.4 MB | 141.6 MB | 117.1 MB | 87.9 MB |
+| smaller copies | 12 | 19 | 25 | 31 |
+| "already small" | 53 | 46 | 40 | 34 |
+| digitally signed, left alone | 1 | 1 | 1 | 1 |
+
+- No file is larger at a stronger level than at a gentler one.
+- Balanced makes the same copies as version 1.3: 19 copies, same sizes. Between two runs
+  of the same code one copy can differ by 3 bytes at its very end, where a PDF keeps an
+  ID that changes with every save. Gentle gives the same sizes as before this work too.
+- Slowest file: 20 seconds (the thesis at Smallest, with one page stepping back).
+
+Some files, in MB:
+
+| file | original | Balanced | Strong | Smallest |
+|---|---|---|---|---|
+| a thesis, 137 pages | 35.4 | 13.1 | 8.7 | 5.1 |
+| a slide export | 15.1 | 4.4 | 3.6 | 2.8 |
+| a microscope manual | 49.2 | 13.7 | 7.6 | 3.2 |
+| a talk exported from PowerPoint | 12.5 | already small | 10.3 | 7.1 |
+| a preprint | 5.3 | already small | 4.8 | 1.4 |
+| a scanned document | 4.6 | 1.4 | 0.8 | 0.5 |
+
+The talk export is the file that started this: version 1.3 could only call it "already
+small".
+
+Looked at next to the original, at 300 per inch: thesis plots at Smallest (softer
+lettering, still readable), the thesis page that stepped back to Strong (hard to tell
+from the original), slide illustrations at Smallest (softer, no rims, no colour fault).
+The manual's screenshots at Smallest are the bad case described above.
+
+### After the independent review (same day)
+
+A second reader found four things to fix (`docs/design.md`, section 19.4a): the quality
+steps of Smallest did not line up with Strong's, a gentler round read every picture out
+again, the larger page drawing could reach 18000 pixels a side on a poster, and a page
+sharing a picture with a failing page was not looked at again. All four are fixed, each
+with a test that failed first.
+
+The 66 PDFs were run once more at all four levels. Gentle, Balanced and Strong: same
+copies as before the fixes. Smallest: 87.9 MB instead of 87.4 MB, because it now starts at
+quality 0.62 instead of 0.60; no copy moved by more than 5 percent. Still no file that is
+larger at a stronger level. The numbers above are those of the final code.
+
+Decks at Smallest, into a scratch folder: a PowerPoint talk of 334 MB came to 12 MB in 18
+seconds (Balanced: 28 MB), a Keynote talk of 969 MB to 172 MB in about 2 minutes. Both
+copies passed Slim's own checks before they were handed over. Frames of two movies in the
+PowerPoint copy were put next to the original: softer, same colours.
+
+Tests: 365 pass.
+
+To see what a level does to each picture of a PDF and how its pages score:
+`SLIM_PDF_EXPLAIN=<file> SLIM_TRY_LEVEL=smallest [SLIM_TRY_OUT=<folder>] swift test -c release --filter explainThePageCheckOfAPDF`.
+To score an existing copy from several distances:
+`SLIM_PDF_PAIR="<original>|<copy>" swift test -c release --filter scoreTheCopyOfAPDFAtEveryLevelsDistance`.

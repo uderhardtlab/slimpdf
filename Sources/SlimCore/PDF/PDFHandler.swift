@@ -32,15 +32,15 @@ public struct PDFPicture: Decodable, Sendable, Equatable {
 
 /// Shrinks one PDF. Only pictures are re-made. Text, fonts, links and page content are not rebuilt.
 public enum PDFHandler {
-    /// Returns those of `pages` (counted from 1) that do not look the same in the original and in the copy.
-    typealias PageCheck = (_ original: URL, _ copy: URL, _ pages: [Int]) throws -> [Int]
+    /// Returns those of `pages` (counted from 1) that do not look the same in the original and in the copy,
+    /// judged the way `level` judges a page.
+    typealias PageCheck = (_ original: URL, _ copy: URL, _ pages: [Int], _ level: Level) throws -> [Int]
 
     static let markerKey = "SlimLevel"
     /// Pictures stored below this resolution are shown magnified, and so are compression marks.
     static let magnifiedBelowPPI = 110
-    /// A JPEG that keeps its pixels is saved again only when it holds at least this many bits per pixel
-    /// (the same line as for pictures in decks), and only for a quarter fewer bytes.
-    static let heavyJPEGBitsPerPixel = 2.5
+    /// A JPEG that keeps its pixels is saved again only when it holds enough bits per pixel (a level setting;
+    /// 2.5 is the same line as for pictures in decks), and only for a quarter fewer bytes.
     static let sameSizeJPEGGain = 0.75
     /// Every page that shows a changed picture is checked, up to this many. Beyond it they are spread evenly.
     static let maxCheckedPicturePages = 120
@@ -54,8 +54,8 @@ public enum PDFHandler {
     }
 
     public static func shrink(input: URL, output: URL, context: HandlerContext) throws -> Report {
-        try shrink(input: input, output: output, context: context) { a, b, pages in
-            try PDFCompare.failingPages(a, b, pages: pages, isCancelled: context.isCancelled) { pagePasses($0) }
+        try shrink(input: input, output: output, context: context) { a, b, pages, level in
+            try PDFCompare.failingPages(a, b, pages: pages, dpi: Double(level.settings.pageDPI), isCancelled: context.isCancelled) { pagePasses($0, level) }
         }
     }
 
@@ -74,17 +74,28 @@ public enum PDFHandler {
         let folder = context.workFolder.appendingPathComponent("pdf-\(level.rawValue)")
         let (candidates, changes) = try remake(input: input, level: level, folder: folder, context: context)
 
-        // A page that no longer looks the same gets its own pictures back. The rest of the copy stays small.
+        // A page that no longer looks the same gets its pictures as the next gentler level makes them, and is then
+        // judged the way that level judges. After the gentlest level it gets its own pictures back. The rest of the
+        // copy stays as it is. So a stronger level never ends up with more of the original than a gentler one.
         var active = changes
         var givenBack: Set<Int> = []
+        var madeAt: [Int: Level] = [:]          // pictures that stepped down, and the level they are at now
+        var judgedAt: [Int: Level] = [:]        // pages that stepped down, and the level that judges them now
+        var ownAgain: Set<Int> = []             // pages that have nothing gentler left to try
         var pages = pagesToCheck(active, of: doc.numberOfPages)
+        let checked = Set(pages)
+        var round = 0
         while true {
             try context.checkCancelled()
             context.progress(.stage("Saving"))
             let applied = try apply(active.flatMap(\.replacements), input: input, output: output, level: level, folder: folder, context: context)
             guard pagesMatch(input, output) else { throw SlimError.checkFailed("the pages changed") }
             context.progress(.stage("Checking"))
-            let failing = Set(try check(input, output, pages))
+            var failing: Set<Int> = []
+            for judge in Level.allCases {
+                let group = pages.filter { (judgedAt[$0] ?? level) == judge }
+                if !group.isEmpty { failing.formUnion(try check(input, output, group, judge)) }
+            }
             try context.checkCancelled()
             if failing.isEmpty {
                 keep = true
@@ -93,10 +104,48 @@ public enum PDFHandler {
             let blamed = active.filter { !failing.isDisjoint(with: $0.picture.pages ?? []) }
             // With its own pictures a page must look as before. If it does not, something else went wrong.
             guard !blamed.isEmpty else { throw SlimError.checkFailed("a page looks different") }
-            givenBack.formUnion(blamed.map(\.picture.obj))
+            // Every failing page steps one level gentler. A picture follows the page that needs it gentlest.
+            var wanted: [Int: Level?] = [:]
+            for page in failing.sorted() {
+                let next = ownAgain.contains(page) ? nil : (judgedAt[page] ?? level).gentler
+                if let next { judgedAt[page] = next } else { ownAgain.insert(page); judgedAt[page] = Level.allCases[0] }
+                for change in blamed where change.picture.pages?.contains(page) == true {
+                    let obj = change.picture.obj
+                    switch (wanted[obj], next) {
+                    case (.none, _): wanted[obj] = .some(next)
+                    case (.some(.some(let had)), .some(let next)) where isGentler(next, than: had): wanted[obj] = .some(next)
+                    case (.some(.some), .none): wanted[obj] = .some(nil)
+                    default: break
+                    }
+                }
+            }
+            var steps: [Level: Set<Int>] = [:]
+            var changed: Set<Int> = []
+            for (obj, to) in wanted {
+                guard let to else { givenBack.insert(obj); changed.insert(obj); continue }
+                if isGentler(to, than: madeAt[obj] ?? level) { steps[to, default: []].insert(obj); changed.insert(obj) }
+            }
+            // Every page that shows a picture that now changes is looked at again, not only the pages that failed.
+            let shown = Set(active.filter { changed.contains($0.picture.obj) }.flatMap { $0.picture.pages ?? [] })
+            for gentler in Level.allCases {
+                guard let objs = steps[gentler] else { continue }
+                round += 1
+                let again = context.workFolder.appendingPathComponent("pdf-\(gentler.rawValue)-\(round)")
+                let made = try remake(input: input, level: gentler, folder: again, context: context, only: objs).changes
+                let byObj = Dictionary(made.map { ($0.picture.obj, $0) }, uniquingKeysWith: { a, _ in a })
+                for obj in objs.sorted() {
+                    active.removeAll { $0.picture.obj == obj }
+                    // What the gentler level leaves alone is back as it was.
+                    if let change = byObj[obj] { active.append(change); madeAt[obj] = gentler } else { givenBack.insert(obj) }
+                }
+            }
             active.removeAll { givenBack.contains($0.picture.obj) }
-            pages = failing.sorted()
+            pages = failing.union(shown.intersection(checked)).sorted()
         }
+    }
+
+    private static func isGentler(_ a: Level, than b: Level) -> Bool {
+        (Level.allCases.firstIndex(of: a) ?? 0) < (Level.allCases.firstIndex(of: b) ?? 0)
     }
 
     /// The pages to compare: those showing a changed picture, plus a spread over the whole file that would
@@ -131,11 +180,9 @@ public enum PDFHandler {
 
     /// The whole-page safety net. The fine check is done per picture, so this one only has to catch a page
     /// that came out visibly different.
-    static func pagePasses(_ s: Similarity) -> Bool {
-        s.mean >= pageMean && s.worst >= pageWorst
+    static func pagePasses(_ s: Similarity, _ level: Level) -> Bool {
+        s.mean >= level.settings.pageMean && s.worst >= level.settings.pageWorst
     }
-    static let pageMean = 0.96
-    static let pageWorst = 0.80
 
     /// Every picture object that some page shows, with its stored size. Nothing is written.
     static func inventory(_ url: URL, tools: Tools, workFolder: URL) throws -> [PDFPicture] {
@@ -174,7 +221,8 @@ public enum PDFHandler {
     struct Applied: Decodable { let obj: Int; let old: Int; let new: Int; let replaced: Bool }
 
     /// Reads the pictures out and re-makes each one that can become smaller. Nothing is written to a PDF yet.
-    static func remake(input: URL, level: Level, folder: URL, context: HandlerContext) throws -> (candidates: [PDFPicture], changes: [Change]) {
+    /// With `only`, just the pictures with those object numbers are re-made.
+    static func remake(input: URL, level: Level, folder: URL, context: HandlerContext, only: Set<Int>? = nil) throws -> (candidates: [PDFPicture], changes: [Change]) {
         let fm = FileManager.default
         try? fm.removeItem(at: folder)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -182,8 +230,8 @@ public enum PDFHandler {
 
         context.progress(.stage("Reading"))
         let pictures = try extract(input, tools: context.tools, folder: folder, threshold: Double(settings.pdfDPIThreshold),
-                                   target: Double(settings.pdfDPITarget), mode: "write", isCancelled: context.isCancelled)
-        let candidates = pictures.filter { $0.skip == nil && $0.png != nil }
+                                   target: Double(settings.pdfDPITarget), mode: "write", heavy: settings.sameSizeJPEGBitsPerPixel, only: only, isCancelled: context.isCancelled)
+        let candidates = pictures.filter { $0.skip == nil && $0.png != nil && (only?.contains($0.obj) ?? true) }
 
         context.progress(.stage("Pictures"))
         if !candidates.isEmpty { context.progress(.item(done: 0, total: candidates.count, label: "picture")) }
@@ -215,11 +263,13 @@ public enum PDFHandler {
     }
 
     private static func extract(_ url: URL, tools: Tools, folder: URL, threshold: Double, target: Double, mode: String,
+                                heavy: Double = Level.balanced.settings.sameSizeJPEGBitsPerPixel, only: Set<Int>? = nil,
                                 isCancelled: @Sendable () -> Bool) throws -> [PDFPicture] {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let script = folder.appendingPathComponent("extract.js")
         try Data(PDFScripts.extract.utf8).write(to: script)
-        let run = try ProcessRunner.run(tools.mutool, ["run", script.path, url.path, folder.path, String(threshold), String(target), mode, String(heavyJPEGBitsPerPixel)],
+        let wanted = only.map { $0.sorted().map(String.init).joined(separator: ",") } ?? ""
+        let run = try ProcessRunner.run(tools.mutool, ["run", script.path, url.path, folder.path, String(threshold), String(target), mode, String(heavy), wanted],
                                         isCancelled: isCancelled)
         guard run.status == 0, let pictures: [PDFPicture] = lastJSON(run.stdout) else {
             throw SlimError.toolFailed(String(run.stderr.suffix(300)))

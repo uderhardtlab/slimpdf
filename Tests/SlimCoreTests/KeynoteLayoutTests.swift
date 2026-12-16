@@ -329,6 +329,7 @@ import Testing
         #expect(need("full.jpg", .gentle) == CGSize(width: 3840, height: 2160))
         #expect(need("full.jpg", .balanced) == CGSize(width: 2880, height: 1620))
         #expect(need("full.jpg", .strong) == CGSize(width: 1920, height: 1080))
+        #expect(need("full.jpg", .smallest) == CGSize(width: 1440, height: 810))
         #expect(need("a.jpg", .balanced) == CGSize(width: 600, height: 450))
         #expect(need("odd.jpg", .balanced) == CGSize(width: 151, height: 51), "rounded up, never down")
         #expect(need("missing.jpg", .balanced) == nil)

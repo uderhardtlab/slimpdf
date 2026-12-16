@@ -233,18 +233,26 @@ import Testing
         let out = work.url.appendingPathComponent("out.pdf")
         let context = HandlerContext(level: level, tools: try Tools.locate(), workFolder: work.sub("w"))
         let keep = env["SLIM_TRY_OUT"].map { URL(fileURLWithPath: $0) }
+        let accept = env["SLIM_TRY_ACCEPT"] == "1"
         if let keep { try FileManager.default.createDirectory(at: keep, withIntermediateDirectories: true) }
         var pass = 0
         let t0 = Date()
         do {
-            let report = try PDFHandler.shrink(input: input, output: out, context: context) { a, b, pages in
+            let report = try PDFHandler.shrink(input: input, output: out, context: context) { a, b, pages, level in
                 pass += 1
                 guard let da = CGPDFDocument(a as CFURL), let db = CGPDFDocument(b as CFURL) else { throw SlimError.damaged }
-                print("CAL try \(pass): \(ByteFormat.string(self.size(a))) -> \(ByteFormat.string(self.size(b))), \(da.numberOfPages) pages, \(pages.count) looked at")
+                print("CAL try \(pass): \(ByteFormat.string(self.size(a))) -> \(ByteFormat.string(self.size(b))), \(da.numberOfPages) pages, \(pages.count) looked at the \(level.rawValue) way")
                 var failing: [Int] = []
                 for n in pages {
-                    guard let all = PDFCompare.scores(da, db, page: n), let s = all.max(by: { $0.worst < $1.worst }) else { print("CAL   page \(n): cannot be drawn"); failing.append(n); continue }
-                    let bad = !all.contains(where: PDFHandler.pagePasses)
+                    guard let all = PDFCompare.scores(da, db, page: n, dpi: Double(level.settings.pageDPI)), let s = all.max(by: { $0.worst < $1.worst }) else { print("CAL   page \(n): cannot be drawn"); failing.append(n); continue }
+                    let bad = !all.contains { PDFHandler.pagePasses($0, level) }
+                    if accept {
+                        // SLIM_TRY_ACCEPT=1: keep every picture and print how each page scores, drawn directly and larger.
+                        if all[0].mean < 0.9995 || all[0].worst < 0.995 {
+                            print("CAL   page \(n) " + all.map { String(format: "%.4f/%.4f", $0.mean, $0.worst) }.joined(separator: " | ") + (bad ? "  would fail" : ""))
+                        }
+                        continue
+                    }
                     if bad { failing.append(n) }
                     if bad || pages.count <= 30 { print("CAL   page \(n) mean \(String(format: "%.4f", s.mean)) worst \(String(format: "%.4f", s.worst))\(bad ? "  FAILS" : "")") }
                 }
@@ -258,6 +266,67 @@ import Testing
             print("CAL result: \(report.alreadySmall ? "already small" : "copy of \(ByteFormat.string(self.size(out)))") in \(Int(Date().timeIntervalSince(t0))) s")
             for line in report.plainSummary() { print("CAL   " + line) }
         } catch { print("CAL result: \(error) in \(Int(Date().timeIntervalSince(t0))) s") }
+    }
+
+    /// SLIM_PDF_DETAIL=<file> [SLIM_TRY_LEVEL=smallest] [SLIM_DETAIL_OUT=<folder>]: for every picture that gets fewer
+    /// pixels at the level, how much of its fine detail the smaller size keeps: against the picture as stored, and
+    /// against the picture as the next gentler level would store it. With a folder, writes both sizes side by side.
+    @Test func printHowMuchDetailEachPictureOfAPDFKeeps() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["SLIM_PDF_DETAIL"] else { return }
+        let level = Level(rawValue: env["SLIM_TRY_LEVEL"] ?? "smallest") ?? .smallest
+        let gentler = Level.allCases[max(0, (Level.allCases.firstIndex(of: level) ?? 1) - 1)].settings
+        let work = TempDir("detail")
+        let out = env["SLIM_DETAIL_OUT"].map { URL(fileURLWithPath: $0) }
+        if let out { try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true) }
+        let context = HandlerContext(level: level, tools: try Tools.locate(), workFolder: work.sub("w"))
+        let (candidates, _) = try PDFHandler.remake(input: URL(fileURLWithPath: path), level: level, folder: work.sub("p"), context: context)
+        for c in candidates where c.tw < c.w {
+            guard let png = c.png, let data = try? Data(contentsOf: URL(fileURLWithPath: png)), let image = ImageCodec.decode(data),
+                  let small = ImageShrinker.render(image, size: CGSize(width: c.tw, height: c.th), keepAlpha: false) else { continue }
+            let k = Double(c.ppi) > Double(gentler.pdfDPIThreshold) ? Double(gentler.pdfDPITarget) / Double(c.ppi) : 1
+            let gw = max(c.tw, Int((Double(c.w) * k).rounded())), gh = max(c.th, Int((Double(c.h) * k).rounded()))
+            let mid = gw == c.w ? image : (ImageShrinker.render(image, size: CGSize(width: gw, height: gh), keepAlpha: false) ?? image)
+            let a = QualityGuard.compare(image, small), b = QualityGuard.compare(mid, small)
+            print(String(format: "CAL obj %d %dx%d %d ppi -> %dx%d (gentler %dx%d) page %d  vs stored %.3f/%.3f  vs gentler %.3f/%.3f",
+                         c.obj, c.w, c.h, c.ppi, c.tw, c.th, gw, gh, c.pages?.first ?? 0, a.mean, a.worst, b.mean, b.worst))
+            if let out, let up = ImageShrinker.render(small, size: CGSize(width: gw, height: gh), keepAlpha: false) {
+                // The middle of both, at the gentler level's size: left as that level stores it, right what this level leaves.
+                let w = min(gw, 640), h = min(gh, 420), box = CGRect(x: (gw - w) / 2, y: (gh - h) / 2, width: w, height: h)
+                let sheet = CGContext(data: nil, width: w * 2 + 8, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+                sheet.setFillColor(CGColor(red: 1, green: 0, blue: 1, alpha: 1)); sheet.fill(CGRect(x: 0, y: 0, width: w * 2 + 8, height: h))
+                if let l = mid.cropping(to: box), let r = up.cropping(to: box) {
+                    sheet.draw(l, in: CGRect(x: 0, y: 0, width: w, height: h)); sheet.draw(r, in: CGRect(x: w + 8, y: 0, width: w, height: h))
+                    if let img = sheet.makeImage(), let bytes = ImageCodec.png(img) {
+                        try? bytes.write(to: out.appendingPathComponent(String(format: "d%03d-w%03d-obj%d-p%d.png", Int(b.mean * 1000), Int(max(0, b.worst) * 1000), c.obj, c.pages?.first ?? 0)))
+                    }
+                }
+            }
+        }
+    }
+
+    /// SLIM_PDF_PAIR=<original>|<copy>: how each page of the copy scores against the original's at the distance every
+    /// level looks from. Only pages that are not near-identical are printed.
+    @Test func scoreTheCopyOfAPDFAtEveryLevelsDistance() throws {
+        guard let pair = ProcessInfo.processInfo.environment["SLIM_PDF_PAIR"]?.split(separator: "|").map(String.init), pair.count == 2 else { return }
+        guard let da = CGPDFDocument(URL(fileURLWithPath: pair[0]) as CFURL), let db = CGPDFDocument(URL(fileURLWithPath: pair[1]) as CFURL) else { throw SlimError.damaged }
+        // SLIM_DISTANCES=150,110,75: other distances than the levels' own.
+        let asked = ProcessInfo.processInfo.environment["SLIM_DISTANCES"]?.split(separator: ",").compactMap { Int($0) } ?? []
+        let distances = asked.isEmpty ? Array(Set(Level.allCases.map(\.settings.pageDPI))).sorted(by: >) : asked
+        var lowest = [Int: Similarity]()
+        for n in 1...max(1, min(da.numberOfPages, db.numberOfPages)) {
+            var cells: [String] = [], near = true
+            for d in distances {
+                guard let all = PDFCompare.scores(da, db, page: n, dpi: Double(d)), let s = all.max(by: { $0.worst < $1.worst }) else { cells.append("\(d): cannot be drawn"); near = false; continue }
+                if s.mean < 0.9995 || s.worst < 0.995 { near = false }
+                cells.append(String(format: "%d: %.3f/%.3f", d, s.mean, s.worst))
+                let old = lowest[d] ?? Similarity(mean: 1, worst: 1)
+                lowest[d] = Similarity(mean: min(old.mean, s.mean), worst: min(old.worst, s.worst))
+            }
+            if !near { print("CAL   page \(n)  " + cells.joined(separator: "   ")) }
+        }
+        print("CAL lowest  " + distances.map { String(format: "%d: %.3f/%.3f", $0, lowest[$0]?.mean ?? 1, lowest[$0]?.worst ?? 1) }.joined(separator: "   "))
     }
 
     /// SLIM_CALIBRATE_JPEGS=<folder>: what re-encoding each JPEG there at its own size saves under the quality guard.
@@ -319,6 +388,36 @@ import Testing
                 } else { line += "  =>  left: could not be re-made" }
             } else { line += "  =>  left: no pixels" }
             print("CAL   " + line)
+        }
+    }
+
+    /// SLIM_PDF_SURVEY=<text file, one PDF path per line (text after a tab is ignored)>: for each PDF, where the
+    /// bytes of its pictures sit: left alone by kind, and the candidates by storage and by resolution as shown.
+    @Test func surveyThePicturesOfManyPDFs() throws {
+        guard let list = ProcessInfo.processInfo.environment["SLIM_PDF_SURVEY"] else { return }
+        let tools = try Tools.locate()
+        func kb(_ n: Int) -> String { ByteFormat.string(Int64(n)) }
+        for (n, line) in try String(contentsOfFile: list, encoding: .utf8).split(separator: "\n").enumerated() {
+            let path = String(line.split(separator: "\t", omittingEmptySubsequences: false)[0])
+            let work = TempDir("survey")
+            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+            guard let all = try? PDFHandler.inventory(URL(fileURLWithPath: path), tools: tools, workFolder: work.url) else { print("CAL file \(n + 1) \(kb(size)): cannot be read"); continue }
+            var groups: [String: (n: Int, bytes: Int, bits: Double, pixels: Double)] = [:]
+            for p in all {
+                let key: String
+                if let skip = p.skip { key = "left alone (\(skip))" } else {
+                    let band = p.ppi < 110 ? "under 110" : p.ppi < 150 ? "110-149" : p.ppi < 225 ? "150-224" : p.ppi < 300 ? "225-299" : "300 up"
+                    key = "\(p.filter == "/DCTDecode" ? "JPEG" : "lossless")\(p.maskObj != nil ? " see-through" : "") \(band) ppi"
+                }
+                var g = groups[key] ?? (0, 0, 0, 0)
+                g.n += 1; g.bytes += p.bytes + (p.maskBytes ?? 0); g.bits += Double(p.bytes) * 8; g.pixels += Double(p.w * p.h)
+                groups[key] = g
+            }
+            let pictureBytes = groups.values.reduce(0) { $0 + $1.bytes }
+            print("CAL file \(n + 1) \(kb(size)): \(all.count) pictures hold \(kb(pictureBytes))")
+            for (key, g) in groups.sorted(by: { $0.value.bytes > $1.value.bytes }) where g.bytes * 50 >= max(1, size) {
+                print(String(format: "CAL     %@: %d, %@, %.1f bits per pixel", key, g.n, kb(g.bytes), g.bits / max(1, g.pixels)))
+            }
         }
     }
 

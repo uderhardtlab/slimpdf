@@ -12,14 +12,20 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Text("Strength:")
                 Picker("Strength", selection: $model.level) {
-                    Text("Gentle").tag(Level.gentle)
-                    Text("Balanced").tag(Level.balanced)
-                    Text("Strong").tag(Level.strong)
+                    ForEach(Level.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 300)
+                .frame(maxWidth: 380)
                 Spacer()
+            }
+            // Only the level whose loss can be seen says so.
+            if let caution = model.level.caution {
+                Text(caution)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ScrollView {
                 LazyVStack(spacing: 2) {

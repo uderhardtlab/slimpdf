@@ -2,10 +2,17 @@
 /// needs no extra files. See docs/findings.md, S3, for why Slim does not use `mutool clean` to resize pictures.
 enum PDFScripts {
     /// Lists the pictures of a PDF with the largest size each is shown at, and writes the candidates as PNG.
-    /// args: in.pdf outDir thresholdPPI targetPPI write|list heavyBitsPerPixel. Prints one JSON array.
+    /// args: in.pdf outDir thresholdPPI targetPPI write|list heavyBitsPerPixel [only]. Prints one JSON array.
+    /// `only` is a list of object numbers with commas between them: no other picture is written as PNG.
     static let extract = #"""
     var file = scriptArgs[0], outDir = scriptArgs[1], TH = parseFloat(scriptArgs[2]), TG = parseFloat(scriptArgs[3]);
     var LIST = scriptArgs[4] == "list", HEAVY = parseFloat(scriptArgs[5]);
+    var ONLY = null;
+    if (scriptArgs.length > 6 && scriptArgs[6] !== "") {
+      ONLY = {};
+      var wanted = scriptArgs[6].split(",");
+      for (var q = 0; q < wanted.length; q++) ONLY[parseInt(wanted[q], 10)] = true;
+    }
     var doc = Document.openDocument(file);
     function S(v) { return (v === null || v === undefined) ? "null" : String(v); }
     // Two picture objects with the same content, and the picture a page draws, are matched by this fingerprint.
@@ -104,7 +111,7 @@ enum PDFScripts {
           }
           // A JPEG is worth touching when it gets fewer pixels, or when it holds far more bytes than its pixels need.
           var heavy = rec.bytes * 8 / (w * h) >= HEAVY;
-          if (!LIST && !skip && (filter != "/DCTDecode" || tw != w || heavy)) {
+          if (!LIST && !skip && (!ONLY || ONLY[ids[j]]) && (filter != "/DCTDecode" || tw != w || heavy)) {
             var pix = img.toPixmap();
             if (pix.getAlpha && pix.getAlpha()) rec.skip = "alpha";
             else {

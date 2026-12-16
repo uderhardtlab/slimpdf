@@ -4,7 +4,7 @@ import Foundation
 /// The command-line tool, kept here so it can be tested.
 public enum SlimCLI {
     static let usage = """
-    slim shrink [--level gentle|balanced|strong] [--out <folder>] <file>...
+    slim shrink [--level gentle|balanced|strong|smallest] [--out <folder>] <file>...
     slim compare-folders <folder a> <folder b>
     """
 

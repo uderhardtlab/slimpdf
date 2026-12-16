@@ -32,6 +32,7 @@ enum Movies {
         #expect(size(1280, 720, .balanced) == [1280, 720])
         #expect(size(3840, 2160, .gentle) == [3840, 2160])
         #expect(size(3840, 2160, .strong) == [1280, 720])
+        #expect(size(3840, 2160, .smallest) == [960, 540])
         #expect(size(1950, 1008, .balanced) == [1920, 992])
         #expect(size(1080, 1920, .strong) == [720, 1280])
         #expect(size(1281, 721, .gentle) == [1280, 720])
@@ -78,8 +79,8 @@ enum Movies {
     }
 
     @Test func testArgumentsUseEachLevelsCRFAndSkipScaleWhenSizeIsKept() {
-        let p = Movies.probe(1280, 720, bitRate: 20_000_000)
-        for (level, crf) in [(Level.gentle, "18"), (.balanced, "21"), (.strong, "24")] {
+        let p = Movies.probe(960, 540, bitRate: 20_000_000)      // no level makes this size smaller
+        for (level, crf) in [(Level.gentle, "18"), (.balanced, "21"), (.strong, "24"), (.smallest, "27")] {
             let a = MovieShrinker.arguments(input: URL(fileURLWithPath: "/i.mp4"), output: URL(fileURLWithPath: "/o.mp4"), probe: p, target: .powerpoint, level: level)
             #expect(a[a.firstIndex(of: "-crf")! + 1] == crf)
             #expect(!a.contains { $0.hasPrefix("scale=") })
@@ -250,7 +251,7 @@ enum Movies {
         let sBad = try MovieShrinker.score(encoded: bad, source: url, size: (320, 240), tools: tools, isCancelled: { false })
         _ = p
         #expect(MovieShrinker.passes(sGood, .balanced), "good \(sGood)")
-        #expect(MovieShrinker.passes(sBad, .strong) == false, "bad \(sBad)")
+        for level in Level.allCases { #expect(MovieShrinker.passes(sBad, level) == false, "bad \(sBad) at \(level)") }
         #expect(sGood.p5 <= sGood.mean)
     }
 

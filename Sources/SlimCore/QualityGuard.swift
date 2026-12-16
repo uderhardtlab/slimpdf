@@ -86,7 +86,8 @@ public enum QualityGuard {
     /// (picture, quality 0...1, full colour detail) -> JPEG bytes
     typealias Encoder = (CGImage, Double, Bool) -> Data?
 
-    /// Encodes JPEG starting at the level's quality, raising by 0.05 up to 3 times (never above 0.95).
+    /// Encodes JPEG starting at the level's quality, raising by 0.05 until 0.95, the same top for every level:
+    /// a stronger level starts lower, and must still find the fine JPEG a gentler level would find.
     /// Each step first tries the usual halved colour detail, then full colour detail.
     /// Returns nil when no try passes the guard. `guardLevel` sets the thresholds when they should
     /// be stricter than the level's own (pictures shown magnified).
@@ -98,11 +99,14 @@ public enum QualityGuard {
         }
     }
 
+    /// No JPEG is saved finer than this.
+    static let topQuality = 0.95
+
     static func guardedJPEG(_ image: CGImage, level: Level, guardLevel: Level? = nil, judge: ((CGImage, CGImage) -> Similarity)? = nil, encode: Encoder) -> Data? {
         let grey = image.colorSpace?.model == .monochrome
         var qualities: [Double] = []
-        for k in 0...3 {
-            let q = min(0.95, level.settings.jpegStartQuality + 0.05 * Double(k))
+        for k in 0... {
+            let q = min(topQuality, level.settings.jpegStartQuality + 0.05 * Double(k))
             if let last = qualities.last, q - last < 0.001 { break }
             qualities.append(q)
         }

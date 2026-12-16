@@ -311,7 +311,9 @@ func listing(_ folder: URL) -> [String] { ((try? FileManager.default.contentsOfD
         }
         #expect(SlimCLI.run(["shrink", "--level", "strong", "--out", "/tmp/o", "a.pdf"], tools: Movies.tools, out: { _ in }, shrink: fake) == 0)
         #expect(SlimCLI.run(["shrink", "a.pdf"], tools: Movies.tools, out: { _ in }, shrink: fake) == 0)
-        #expect(seen.value == ["strong /tmp/o", "balanced -"])
+        #expect(SlimCLI.run(["shrink", "--level", "smallest", "a.pdf"], tools: Movies.tools, out: { _ in }, shrink: fake) == 0)
+        #expect(seen.value == ["strong /tmp/o", "balanced -", "smallest -"])
+        #expect(SlimCLI.usage.contains("gentle|balanced|strong|smallest"))
     }
 
     @Test func testBadUsageExitsWithTwo() {

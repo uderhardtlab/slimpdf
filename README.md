@@ -28,8 +28,8 @@ about half the size, with no difference seen on the slides.
   piece stays in the copy.
 - **The copy is a normal file.** It opens in Keynote, PowerPoint or any PDF reader, and
   is saved next to the original with `-small` in its name.
-- A file that cannot be made at least 10 percent smaller gets no copy. Slim says
-  "already small" instead.
+- A file that cannot be made at least 5 percent and 100 KB smaller gets no copy. Slim
+  says "already small" instead.
 
 ## Levels
 
@@ -37,7 +37,17 @@ about half the size, with no difference seen on the slides.
 |---|---|---|---|
 | Gentle | 4K and Retina screens | about 2 pixels per slide point, 300 ppi | original size, finest setting |
 | **Balanced** (default) | projectors, mail, sharing | about 1.5 pixels per slide point, 220 ppi | up to 1920 pixels |
-| Strong | smallest files | about 1 pixel per slide point, 150 ppi | up to 1280 pixels |
+| Strong | small files that still look the same | about 1 pixel per slide point, 150 ppi | up to 1280 pixels |
+| Smallest | files that are already tightly packed | about 0.75 pixels per slide point, 110 ppi | up to 960 pixels |
+
+Gentle, Balanced and Strong keep a file looking the same. **Smallest accepts loss you can
+see**: pictures get softer, and tiny text inside a picture (a screenshot, a scanned page)
+can become unreadable. Text that is real text stays sharp at every level. Pick Smallest
+yourself when a file has to get under a size limit. Balanced stays the default, and the app
+goes back to it each time it starts.
+
+In a PDF, a page that would lose too much at the chosen level keeps the pictures the next
+gentler level makes, so a stronger level never gives a larger copy than a gentler one.
 
 ## What you need
 
@@ -76,7 +86,7 @@ a level, wait, then click "Show in Finder".
 swift run -c release slim shrink --level balanced --out ~/Desktop/small talk.key slides.pptx paper.pdf
 ```
 
-`--level` is `gentle`, `balanced` or `strong`. Without `--out` the copy is saved next to
+`--level` is `gentle`, `balanced`, `strong` or `smallest`. Without `--out` the copy is saved next to
 the original.
 
 ## Tests

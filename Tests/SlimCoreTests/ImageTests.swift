@@ -23,13 +23,15 @@ import UniformTypeIdentifiers
         #expect(s.mean >= 0.975, "mean \(s.mean)")
         #expect(s.worst < 0.92, "worst \(s.worst)")
         #expect(QualityGuard.passes(s, .balanced) == false)
+        // The damage is plain to see. No level may let it through.
+        for level in Level.allCases { #expect(QualityGuard.passes(s, level) == false, "\(level)") }
     }
 
     @Test func testColourDamageIsSeenEvenWhenBrightnessIsEqual() {
         // Two pictures with the same brightness pattern, but red and blue swapped in the detail.
         let a = Pictures.make(128, 128) { x, y in (x / 8 + y / 8) % 2 == 0 ? (200, 60, 60, 255) : (60, 60, 200, 255) }
         let b = Pictures.make(128, 128) { x, y in (x / 8 + y / 8) % 2 == 0 ? (60, 60, 200, 255) : (200, 60, 60, 255) }
-        #expect(QualityGuard.passes(QualityGuard.compare(a, b), .strong) == false)
+        for level in Level.allCases { #expect(QualityGuard.passes(QualityGuard.compare(a, b), level) == false, "\(level)") }
     }
 
     @Test func testDifferentSizesAreComparedAtTheFirstSize() {
@@ -45,7 +47,8 @@ import UniformTypeIdentifiers
         #expect(QualityGuard.compare(black, nearBlack).mean == 1.0)
         let grey = Pictures.make(64, 64) { _, _ in (128, 128, 128, 255) }
         let cast = Pictures.make(64, 64) { _, _ in (128, 128, 140, 255) }
-        #expect(QualityGuard.passes(QualityGuard.compare(grey, cast), .strong) == false)
+        // Not even the level that accepts visible loss accepts a colour cast.
+        for level in Level.allCases { #expect(QualityGuard.passes(QualityGuard.compare(grey, cast), level) == false, "\(level)") }
     }
 
     @Test func testTinyImagesDoNotCrash() {
@@ -78,6 +81,36 @@ import UniformTypeIdentifiers
         let bad: QualityGuard.Encoder = { _, q, _ in tried.append(q); return nil }
         #expect(QualityGuard.guardedJPEG(Pictures.image(.photo, 64, 64), level: .gentle, encode: bad) == nil)
         #expect(tried.map { ($0 * 100).rounded() } == [90, 90, 95, 95])
+    }
+
+    // A stronger level starts lower. It must still be able to climb as high as a gentler one, or a picture that
+    // needs a fine JPEG would stay large at Strong and get small at Balanced.
+    // Some pictures are judged the same way at every level (those shown magnified). For them only the steps differ.
+    // If a stronger level could not stop where a gentler one stops, it would store the finer, larger JPEG.
+    @Test func testFromBalancedOnAStrongerLevelCanStopWhereverAGentlerOneStops() {
+        func steps(_ level: Level) -> Set<Int> {
+            var tried: Set<Int> = []
+            let bad: QualityGuard.Encoder = { _, q, _ in tried.insert(Int((q * 100).rounded())); return nil }
+            _ = QualityGuard.guardedJPEG(Pictures.image(.photo, 64, 64), level: level, encode: bad)
+            return tried
+        }
+        #expect(steps(.strong).isSuperset(of: steps(.balanced)))
+        #expect(steps(.smallest).isSuperset(of: steps(.strong)))
+    }
+
+    @Test func testEveryLevelClimbsToTheSameTopQuality() {
+        for (level, steps) in [(Level.gentle, [90, 95]), (.balanced, [82, 87, 92, 95]), (.strong, [72, 77, 82, 87, 92, 95]),
+                               (.smallest, [62, 67, 72, 77, 82, 87, 92, 95])] as [(Level, [Double])] {
+            var tried: [Double] = []
+            let bad: QualityGuard.Encoder = { _, q, full in if !full { tried.append((q * 100).rounded()) }; return nil }
+            #expect(QualityGuard.guardedJPEG(Pictures.image(.photo, 64, 64), level: level, encode: bad) == nil)
+            #expect(tried == steps, "\(level)")
+        }
+        let a = Pictures.image(.photo, 160, 160)
+        let goodFromNinety: QualityGuard.Encoder = { image, quality, _ in
+            quality >= 0.9 ? ImageCodec.jpeg(image, quality: 0.98, fullChroma: true) : ImageCodec.jpeg(Pictures.image(.flat, 160, 160), quality: 0.5, fullChroma: false)
+        }
+        for level in Level.allCases { #expect(QualityGuard.guardedJPEG(a, level: level, encode: goodFromNinety) != nil, "\(level)") }
     }
 
     @Test func testFullColourKeyStillWorks() throws {
